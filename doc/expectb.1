@@ -1,0 +1,256 @@
+.\" t
+.\" This is the man page for expectb command
+.\" This document uses mdoc macros for formattin
+.Dd July 4, 2022
+.Os Linux
+.Dt expectb 1
+.\" Man page for the expectb utility
+.Sh NAME
+.Nm expectb
+.Nd Low-level send/expect utility for I/O testing
+.\"
+.Sh SYNOPSIS
+.Nm expectb 
+.Op Fl hinv
+.Op Fl F addr-family
+.Op Fl P protocol
+.Op Fl r retries
+.Op Fl t timeout
+.Op Fl T sock-type
+.Op Cm -xxx
+.Pa cmdfile 
+.Ar addr:port
+.Op destaddr:destport
+.\"
+.Sh DESCRIPTION
+.Ss Using \.Bl
+Maybe:
+.Bl -column -offset indent "widthforthecolumn" "widthforthecolumn" "widthforthecolumn"
+.It Some1 Ta Some2 Ta Some2
+.It one slfjsdflk sdlfjsld sldfkjsdlf asdlfk Ta two slkslk slkdsf sldkfj Ta three sldfj asdlfk asdf
+.El
+.Ss Trying tbl
+.TS
+tab(@);
+c c c
+l l l.
+T{Some1T}@T{Some2T}@T{Some2T}
+one slfjsdflk sdlfjsld sldfkjsdlf asdlfk@two slkslk slkdsf sldkfj@three sldfj asdlfk asdf
+.TE
+.Ss Subsection
+lsdfjsldfkj
+.Ss Subsection
+msdfl s fldkf sdf saf
+.\"
+.\"stuff stuff stuff
+.\".TS
+.\"expand tab(@);
+.\"c c c
+.\"l l l.
+.\"Header1@Header2@Header3
+.\"This@T{Is something to be wrapped
+.\"T}@and last column
+.\"one@two@thre
+.\".TE
+.\".\"
+.\"Now, try some paragraph macros
+.\".HP
+.\"blah blah
+.\".IP tag
+.\"blah blah
+.\".tP
+.\"blah blah
+.\".\"
+.\".TS
+.\"expand tab(@);
+.\"c c c c c
+.\"l l l l l.
+.\"Type@Argument@Arg2@Arg3@Notes
+.\"_
+.\"socket@family:type:protocol@addr[:port[:listen]]@addr[:port]@T{Arg3 alllowed only if type is dgram, packet, raw, rdm, or reqpacket, Listen allowed only if type = stream
+.\"T}
+.\"file@path
+.\"stream@family:protocol:addr:port:listen@If listen is "no", the socket will be connected, otherwise expectb will accept one connection.
+.\".TE
+.\".\"
+.\"Type is dgram, packet, raw, rdn, seqpacket, stream
+.\"Family defaults to "inet".
+.\".\"
+.\"Protocol defaults to "ip".
+.\".\"
+.\"Expectb takes the following options:
+.\".\"
+.\".TS
+.\"expand tab(@);
+.\"c c c
+.\"l l l.
+.\"Short option@Long option@Description
+.\"_
+.\"-h@--help@T{Print help message
+.\"T}
+.\"-n@--no-execute@T{Parse the command file but don't execute it
+.\"T}
+.\"-r max-retries@--max-retries=max-retries@T{Applies only to network sockets. This is the maximum number of retries for network sockets. This can be either an integer or "none" if there is no limit on the number of retries. If the number of retries exceeds this value, expectb will exit with a failure status. This is measured in the number of recv(2) system calls issued. Default 3.
+.\"T}
+.\"-t timeout@--timeout=timeout@T{Maximum number of seconds to wait for data. This is "none" to wait indefinitely or a floating point value. If a timeout occurs, expectb will exit with a failure status. Default 5 seconds.
+.\"T}
+.\"-v@--verbose@T{Print commands as they are executed.
+.\"T}
+.\".TE
+.\".\"
+.\"Expectb requires a minimum of two arguments. In the case that network datagrams
+.\"are being used, a third argument is required.
+.\".\"
+.\".TS
+.\"tab(;);
+.\"l l.
+.\"Argument;Description
+.\"cmdfile;T{The path to a text file with expectb commands to be executed. The file name will customarily end with .expectb, though this is not requred.
+.\"T}
+.\"addr;port;T{The address and port of a socket to be created. For stream sockets this is the network address and port to which software under test will connect if the -l or --listen flags are used. If the -l and --listen flags are not used for a stream socket, this will be the network address and port to which a connection will be made. For non-stream sockets, this is the network address and port used to receive data.
+.\"T}
+.\"destaddr;destport;T{Network address and port used to send data to the address and port specified in the second argument
+.\"T}
+.\".TE
+.\".\"
+.\"Address family (also referred to as the domain)
+.\".\"
+.\".TS
+.\"l l l l l.
+.\"unix	local	inet	ax25	ipx
+.\"appletalk	x25	inet6	decnet	key
+.\"netlink	packet	rds	pppox	llc
+.\"ib	mpls	can	tipc	bluetooth
+.\"alg	vsock	kcm	xdp
+.\".TE
+.\".\"
+.\"Type
+.\".TS
+.\"l l l l l.
+.\"stream	dgram	seqpacket	raw	rdm
+.\"packet
+.\".TE
+.\".\"
+.\"Protocol
+.\".\"
+.\"See getprotoent(3)
+.\".\"
+.\".Sh EXPECTB COMMAND FILES
+.\"The format of expectb command files will be documented here. This includes:
+.\".br
+.\"lines with whitespace
+.\".br
+.\"comments
+.\".br
+.\"break
+.\".br
+.\"exit
+.\".br
+.\"expect
+.\".br
+.\"loop
+.\".br
+.\"match
+.\".br
+.\"print
+.\".br
+.\"println
+.\".br
+.\"send
+.\".br
+.\".\"
+.\".\"
+.\".Sh EXAMPLES
+.\"There will be examples of expectb command files here.
+.\".\"
+.\".Sh SEE ALSO
+.\"accept(2), libexpectb(3), getprotoent(3), listen(2), protocols(5), socket(2),
+.\".\"
+.\".\" Use whatever
+.\".\".Sh OPTIONS
+.\".\"
+.Sh EXIT STATUS
+.Ex -std expectb
+.\"
+.\"On operating systems based on the Linux kernel, expectb returns 0 on a
+.\"successful exit, 1 otherwise. This may be different on other operating systems.
+.\".\"
+.\".\".Sh RETURN VALUE
+.\".\"
+.\".\".Sh ENVIRONMENT
+.\".\"
+.\".\".Sh BUGS
+.\".\"
+.Sh FUTURE ENHANCEMENTS
+.Bl -bullet
+.It
+Add variables that can be set to either SendExpr or ExpectExpr. This will be:
+.br
+set send <var> = <SendExpr>
+.br
+set expect <var> = <ExpectExpr>
+.It
+Enhanced <SendExpr>:
+.br
+<SendExpr> := <SendStr> |
+<variable> |
+checksum <checksum-type> [<marker-variable>..<marker-variable>] |
+^<marker-variable>
+.br
+<SendStr> is like x"00 11 22"/"text data"
+.br
+Checksum is used in the location where a checksum is to be inserted. The
+checksum type indicates both algorithm and the number of bytes. When
+computing a checksum that includes a checksum field, the value of that
+field is treated as zero.
+.br
+<Variable> is used to insert the value of a Send variable.
+.br
+^<Marker-variable> sets the given <marker-variable> to the byte position for
+using in span pieces.
+.br
+<Marker-variable>s may not have the same name as any current variables
+.It
+Enhanced <ExpectExpr>
+.br
+<ExpectExpr> := <ExpectStr> |
+checksum <checksum-type> [<marker-variable>..<marker-variable>] |
+^<marker-variable>
+.br
+<ExpectStr> is like x"33:44 55 66:77"/"text stuff"
+.br
+Checksum computes the checksum from the first <marker-variable> to the
+second <marker-variable>. If the checksum bytes include the checksum
+field, the actual bytes received are used in the computation.
+.br
+^<Marker-variable> sets the given variable to the current byte position/offset
+checksum <type> [<marker-variable>..<marker-variable>] interpolates the checksum
+of the given type computed between the two <byte-positions>s.
+.It
+Egrep-like matching
+.br
+<ExpectExpr> gets an egrep-like syntax. \\(...\\ may look more like
+<marker-variable>(..) where <marker-variable> is then used instead of \1, \2,
+etc. A length or a range of lengths is required which matching a variable
+number of bytes, such as x{2,3} in egrep. This is acceptable because protocols
+have to specify maximum sizes anyway.
+.It
+Support of if <expect-expr> { <cmds> } [ else { cmds } ]
+.br
+It might be desirable to support this as for simple matches it is shorter
+than using match.
+.El
+
+.\".Sh FILES
+.\"/etc/protocols
+.\".\"
+.\".Sh AUTHOR
+.\".An David VomLehn
+.\".\"
+.\".\".Sh REPORTING BUGS
+.\".\"
+.\".Sh HISTORY
+.\"Expectb is based on concepts from the expect(1) command.
+.\".\"
+.\".Sh COPYRIGHT
+.\"GPLv2

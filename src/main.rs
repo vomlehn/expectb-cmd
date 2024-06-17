@@ -1,0 +1,887 @@
+/*
+ * Parse and execute Expectb command file
+ */
+
+use clap::{Arg, App, ArgMatches};
+use lalrpop_util::{ErrorRecovery, ParseError};
+use libc::{EXIT_FAILURE, EXIT_SUCCESS};
+use std::{env, process};
+use std::fs::read_to_string;
+use std::io;
+use thiserror::Error;
+
+use crate::lexer::{LexicalError, Tok, TokLoc};
+use libexpectb::{Expectb, ExpectbExecutorError};
+use libexpectb::io::Io;
+use libexpectb::socket::Socket;
+use libexpectb::cmd::{Cmds, Println};
+
+#[macro_use] extern crate lalrpop_util;
+
+use crate::lexer::Lexer;
+
+lalrpop_mod!(pub parser);                    // Synthesized by LALRPOP
+
+mod lexer;
+mod parser_error;
+mod parsing_error;
+
+// L = location, T = Tok<'_>, E = Error
+#[derive(Debug, Error)]
+pub enum ExpectbAppError {
+    // FIXME: remove this
+    #[error("dummy error, remove this")]
+    DummyError,
+
+    #[error("Unable to read command file {0}")]
+    CantReadCommandFile(io::Error),
+
+    // FIXME: this probably shouldn't have Lexer things like Tok, LexicalError, etc
+    // LALRPOP detected a parsing error
+    #[error("Parse error: {0}")]
+    ParseError(#[from] ParseError<TokLoc<'static>, Tok<'static>, LexicalError<'static>>),
+
+    // Parser detected an error not detected by LALRPOP
+    #[error("ParserError: {0}")]
+    ParserError(#[from] parser_error::ParserError),
+
+    #[error("Execution failed")]
+    ExecutionFailed(ExpectbExecutorError),
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let args_as_str: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+    let status = match expectb_app_from_args(args_as_str) {
+        Err(e)=>{
+            println!("Final status is an error: {}", e);
+            EXIT_FAILURE
+        },
+        Ok(_)=>EXIT_SUCCESS,
+    };
+    process::exit(status);
+}
+
+fn expectb_app_from_args<'a, 'input>(args: Vec<&'a str>)->
+    Result<(), ExpectbAppError> {
+    let app = parse_cmdline(&args);
+    let cmdfile = app.value_of("CMDFILE").unwrap();
+
+    let input = match read_to_string(cmdfile) {
+        Err(e)=>return Err(ExpectbAppError::CantReadCommandFile(e)),
+        Ok(input)=>input,
+    };
+
+    parse_and_execute(app, &input)
+}
+
+fn parse_and_execute<'input>(app: ArgMatches, input: &'input str)->
+    Result<(), ExpectbAppError> {
+    let expectb = match make_expectb(&app, &input) {
+        Err(e)=>return Err(e),
+        Ok(expectb)=>expectb,
+    };
+println!("is_present(NOEXECUTE) {}", app.is_present("NOEXECUTE"));
+
+    match app.is_present("NOEXECUTE") {
+        true=>Ok(()),
+        false=>run(expectb),
+    }
+}
+
+fn parse_cmdline(args: &[&str])->ArgMatches {
+println!("Parsing{:?}", args);
+    let app = App::new("expectb")
+        .version("0.1.0")
+        .author("David M. VomLehn")
+        .about("I/O test tool")
+        .arg(Arg::with_name("HELP")
+             .help("Print help message")
+             .value_name("help")
+             .takes_value(false)
+             .short('h')
+             .long("help"))
+        .arg(Arg::with_name("NOEXECUTE")
+             .help("Parse command file for errors but don't execute it")
+             .value_name("no-execute")
+             .takes_value(false)
+             .short('n')
+             .long("no-execute"))
+        .arg(Arg::with_name("MAXBUFFER")
+             .help("Maximum buffer size to use. (integer, default unlimited)")
+             .value_name("max-buffer")
+             .takes_value(true)
+             .short('m')
+             .long("max-buffer"))
+        .arg(Arg::with_name("MAXRETRIES")
+             .help("Maximum number of retries (integer or \"none\", default 3)")
+             .value_name("max-retries")
+            .takes_value(true)
+            .short('r')
+            .long("max-retries"))
+        .arg(Arg::with_name("TIMEOUT")
+             .help("Read timeout (float or \"none\", default 1.0")
+             .value_name("timeout")
+            .takes_value(true)
+            .short('t')
+            .long("timeout"))
+        .arg(Arg::with_name("VERBOSE")
+/*FIXME: enable this
+            .help("Execute verbosely. Repeat for more detailed output")
+             .multiple(true)
+*/
+             .short('v')
+             .long("verbose"))
+        .arg(Arg::with_name("CMDFILE")
+             .help("Name of command file")
+             .value_name("cmdfile")
+             .required(true))
+        .arg(Arg::with_name("IO")
+             .help("Type of I/O object on which to operate")
+             .value_name("io-type")
+             .required(true))
+        .arg(Arg::with_name("IOARGS")
+             .help("I/O object-specific arguments")
+             .multiple(true)
+             .value_name("io-args"))
+        .get_matches_from(args);
+    app
+}
+
+fn make_expectb<'input>(app: &ArgMatches, input: &'input str)->
+    Result<Expectb, ExpectbAppError> {
+    let max_buffer: Option<usize> = if !app.is_present("MAXBUFFER") { None }
+        else { Some(app.value_of("MAXBUFFER").unwrap().parse().unwrap()) };
+    // FIXME: finish this
+    let max_retries = Some(3);
+/*
+    let timeout: Option<TimeSpec> = if !app.is_present("TIMEOUT") { None }
+        else {
+            let timeout_str = app.value_of("TIMEOUT").unwrap();
+            let timeout: f64 = timeout_str.parse().unwrap();
+            if timeout < 0.0 {
+                return Err(Error::NegativeTimeout(timeout_str));
+            }
+            if timeout > i64::MAX as f64 {
+                return Err(Error::TimeoutTooBig(timeout_str));
+            }
+            let ns = (timeout * 1_000_000_000f64) as i64;
+            Some(TimeSpec::nanoseconds(ns))
+        };
+*/
+    // FIXME: finish this
+    let timeout = None;
+    // FIXME: finish this
+    let verbose = 0;
+
+    let args: Vec::<&str>;
+
+    if !app.is_present("IOARGS") {
+        println!("No IOARGS");
+        args = Vec::<&str>::new();
+    } else {
+        assert_ne!(app.occurrences_of("IOARGS"), 0);
+        args = app.values_of("IOARGS").unwrap().collect();
+        println!("IOARGS are {:?}", args);
+    }
+
+    let io_info = app.value_of("IO").unwrap();
+    let io = make_io(io_info, args);
+
+    let cmds = compile(&input)?;
+
+    Ok(Expectb::new(max_buffer, max_retries, timeout, verbose, io,
+        cmds))
+}
+
+//pub fn compile<'err, 'input, L, T, E>(input: &str)->
+//    Result<Cmds, ExpectbAppError<L, T, E>> {
+pub fn compile<'err, 'inp>(input: &'inp str)->
+    Result<Cmds, ExpectbAppError> {
+    type ErrorRecoveryType<'a> = Vec::<ErrorRecovery<usize, Tok<'a>,
+        &'static str>>;
+println!("compile: Input is {}", input);
+    let lexer = Lexer::new(&input);
+
+    let parser = parser::ProgramParser::new();
+eprintln!("compile: Lexer {:?}", lexer);
+    let p = parser.parse(lexer);
+eprintln!("compile: back from parse");
+
+    match p {
+        Err(e) => Err(ExpectbAppError::ParseError(e)),
+        //Err(_) => Err(ExpectbAppError::DummyError),
+        Ok(_o) => Ok(Cmds::new()),
+/*
+        Ok(o) => match o {
+            Err(e) => Err(ExpectbAppError::ParserError(e)),
+            Ok(o) => Ok(o),
+        }
+*/
+    }
+//    return Err(ExpectbAppError::DummyError)
+/*
+//    let mut errors = ErrorRecoveryType::new();
+    match parser.parse(lexer) {
+        Err(e) => Err(ExpectbAppError::ParseError(e)),
+        Ok(o) => match o {
+            Err(e) => Err(ExpectbAppError::ParserError(e)),
+            Ok(o) => Ok(o),
+        }
+    }
+*/
+}
+
+// FIXME: remove this
+//pub fn dummy<'input>(lexer: &'input Lexer) {
+pub fn dummy<'input>(lexer: Lexer) {
+    println!("dummy: lexer {:?}", lexer);
+}
+
+// This parses off the I/O type and an associated specifiers
+//
+// * io_info    I/O type and attributes. If there are no
+//              attributes, this contains no colons and the
+//              attributes vector passed to the structs
+//              implementing Io have zero elements. If
+//              attributes are present, they follow a colon and
+//              are separated from each other by a comma. No
+//              commas means one attribute, one comma separates
+//              two attributes, two commas separate three
+//              attributes, etc.
+//
+//              Leading and trailing spaces are removed from
+//              attributes, though embedded spaces are fine.
+//              Naturally, commas are excluded from attributes
+//              but all other characters are allowed.
+fn make_io(io_info: &str, args: Vec::<&str>)->Box<dyn Io> {
+println!("make_io: io_info {}", io_info);
+
+    let (io_type, io_attrs) = match io_info.find(':') {
+        None=>{
+            (io_info, Vec::<&str>::new())
+        },
+        Some(pos)=>{
+            let mut trimmed_attrs = io_info[pos + 1..].split(',')
+                .collect::<Vec<&str>>();
+            for i in 0..trimmed_attrs.len() {
+                let old_attr = trimmed_attrs[i].trim();
+                trimmed_attrs[i] = &old_attr;
+            }
+            (&io_info[..pos], trimmed_attrs)
+        },
+    };
+    println!("io_type {} args {:?}", io_type, args);
+
+    let io_res = match io_type {
+        "socket"=>Socket::new(&io_attrs, &args),
+        _=>panic!("Unknown I/O type \"{}\"", io_type),
+    };
+    let io = match io_res {
+        Err(_)=>panic!("Failed to create object of I/O type {}",
+            io_type),
+        Ok(io)=>io,
+    };
+
+    io
+}
+
+fn run<'input>(mut expectb: Expectb)->
+    Result<(), ExpectbAppError> {
+    println!("Hello, world!");
+
+    expectb.push(Box::new(Println::new("Hi there".to_string())));
+    match expectb.execute() {
+        Err(e)=>Err(ExpectbAppError::ExecutionFailed(e)),
+        Ok(_)=>Ok(()),
+    }
+}
+
+#[derive(Error, Debug)]
+pub enum Error {
+	#[error("unknown error")]
+	Unknown,
+    #[error("Timeout must not be negative value")]
+    NegativeTimeout(&'static str),
+    #[error("Timeout must be less than 2^63-1")]
+    TimeoutTooBig(&'static str),
+    #[error("Network address family '{0}' is unknown")]
+    UnknownAddressFamily(&'static str),
+}
+
+// Test code. Note that I'd normally want the test_parser_*() functions to
+// be in the parser code, but I don't know how to do that.
+#[cfg(test)]
+mod tests {
+/*
+    use clap::ArgMatches;
+    use crate::lexer::{Lexer};
+    use crate::parser::ProgramParser;
+    use dns_lookup::{AddrInfoHints, getaddrinfo};
+//    use lalrpop_util::ErrorRecovery;
+    use libexpectb::Expectb;
+    use libexpectb::expect::{ExpectByte, ExpectExpr, ExpectLiteral};
+    use libexpectb::send::{SendExpr};
+    use libexpectb::cmd::{Break, Cmds, Exit, ExitStatus,
+        Loop, Match, Print, Println, Send, Try};
+    use std::io::Read;
+    use nix::sys::socket::{AddressFamily, SockType};
+    use std::net::{TcpListener, TcpStream, UdpSocket};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use super::{make_expectb, parse_and_execute, parse_cmdline};
+
+    #[test]
+    fn test_parser_empty() {
+        let input = "";
+        let lexer = Lexer::new(input);
+//        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>, &'static str>>::new();
+        let cmds = ProgramParser::new().parse(lexer).unwrap();
+        assert!(cmds.is_ok());
+        let cmds = cmds.unwrap();
+        println!("cmds: {}", cmds);
+        assert_eq!(cmds.len(), 0);
+    }
+
+    #[test]
+    fn test_parser_comment() {
+        let input = "# This file has only a comment\n";
+        let lexer = Lexer::new(input);
+//        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>, &'static str>>::new();
+        let cmds = ProgramParser::new().parse(lexer).unwrap();
+        assert!(cmds.is_ok());
+        let cmds = cmds.unwrap();
+        println!("cmds: {}", cmds);
+        assert_eq!(cmds.len(), 0);
+    }
+
+    #[test]
+    fn test_parser_one_command() {
+        let input = "println \"Well, hello there\";\n";
+        let lexer = Lexer::new(input);
+//        let mut errors =
+//            Vec::<ErrorRecovery<usize, Tok<'_>, &'static str>>::new();
+        let cmds = ProgramParser::new().parse(lexer).unwrap();
+        assert!(cmds.is_ok());
+        let cmds = cmds.unwrap();
+        println!("cmds: {}", cmds);
+        assert_eq!(cmds.len(), 1);
+    }
+
+    #[test]
+    fn test_parser_multiple_command() {
+        let input = "println \"One\";\n".to_owned() +
+            "println \"Two \" \"Three\";\n";
+        let lexer = Lexer::new(input.as_str());
+//        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>, &'static str>>::new();
+        let cmds = ProgramParser::new().parse(lexer).unwrap();
+        assert!(cmds.is_ok());
+        let cmds = cmds.unwrap();
+        println!("cmds: {}", cmds);
+        assert_eq!(cmds.len(), 2);
+    }
+
+    #[test]
+    fn test_execute_printing() {
+        println!("Testing println and print");
+
+
+        let mut cmds = Cmds::new();
+        cmds.push(Box::new(Println::new("This is from println".to_string())));
+        cmds.push(Box::new(Print::new("This ".to_string())));
+        cmds.push(Box::new(Print::new("is from print\n".to_string())));
+
+        let mut expectb = test_make_expectb_udp_ip(cmds, None);
+        expectb.execute().unwrap();
+    }
+
+    #[test]
+    #[ignore]                   // Not possible to test in test framework
+    fn test_execute_exit_failure() {
+        println!("Exit with failure status");
+
+        let mut cmds = Cmds::new();
+        cmds.push(Box::new(Exit::new(ExitStatus::Failure)));
+
+        let mut expectb = test_make_expectb_udp_ip(cmds, None);
+        expectb.execute().unwrap();
+    }
+
+    #[test]
+    #[ignore]                   // Not possible to test in test framework
+    fn test_execute_exit_success() {
+        println!("Exit with success status");
+
+        let mut cmds = Cmds::new();
+        cmds.push(Box::new(Exit::new(ExitStatus::Success)));
+
+        let mut expectb = test_make_expectb_udp_ip(cmds, None);
+        expectb.execute().unwrap();
+    }
+
+    #[test]
+    fn test_execute_loop_break() {
+        println!("Execute a loop with a break");
+        println!("Building commands");
+
+        let mut loop_cmds = Cmds::new();
+        loop_cmds.push(Box::new(Println::new("Before break".to_string())));
+        loop_cmds.push(Box::new(Break::new()));
+        loop_cmds.push(Box::new(Println::new("Should not see this".to_string())));
+
+        let mut cmds = Cmds::new();
+        cmds.push(Box::new(Println::new("Before loop".to_string())));
+        cmds.push(Box::new(Loop::new(loop_cmds)));
+        cmds.push(Box::new(Println::new("After loop".to_string())));
+
+        println!("Executing commands");
+        let mut expectb = test_make_expectb_udp_ip(cmds, None);
+        expectb.execute().unwrap();
+    }
+
+    // Set up a series of commands with println and match statements
+    fn test_match_setup()->Cmds {
+        let mut cmds = Cmds::new();
+        cmds.push(Box::new(Println::new("Before match".to_string())));
+
+        // Create an expression to match against
+        let mut expect_literal1 = ExpectLiteral::new();
+        expect_literal1.push(ExpectByte::new(0x00u8, 0xffu8));
+        let mut expect_expr1 = ExpectExpr::new();
+        expect_expr1.append(&mut expect_literal1);
+
+        // Now create a command for it.
+        let mut cmds1 = Cmds::new();
+        cmds1.push(Box::new(Println::new("Match case 1".to_string())));
+
+        // Bundle them up in a Try
+        let try1 = Try::new(expect_expr1, cmds1);
+        let mut tries1 = Vec::<Try>::new();
+        tries1.push(try1);
+
+        // And create the match command
+        let match_cmd1 = Match::new(tries1, None);
+        cmds.push(Box::new(match_cmd1));
+
+        // Now,do the same but also create a command for the otherwise clause
+        let mut expect_literal2 = ExpectLiteral::new();
+        expect_literal2.push(ExpectByte::new(0x0au8, 0x0fu8));
+        let mut expect_expr2 = ExpectExpr::new();
+        expect_expr2.append(&mut expect_literal2);
+        let mut cmds2 = Cmds::new();
+        cmds2.push(Box::new(Println::new("Match case 2".to_string())));
+        let try2 = Try::new(expect_expr2, cmds2);
+        let mut tries2 = Vec::<Try>::new();
+        tries2.push(try2);
+
+        let mut cmds3 = Cmds::new();
+        cmds3.push(Box::new(Println::new("Otherwise".to_string())));
+
+        let match_cmd2 = Match::new(tries2, Some(cmds3));
+        cmds.push(Box::new(match_cmd2));
+
+        cmds
+    }
+
+    #[test]
+    fn test_match_first() {
+        println!("Test match first");
+
+        let cmds = test_match_setup();
+
+        let mut expectb = test_make_expectb_udp_ip(cmds, None);
+        expectb.execute().unwrap();
+    }
+
+    #[test]
+    fn test_expect() {
+    }
+
+    #[test]
+    fn test_send_udp_ip() {
+        println!("Testing UDP/IP send");
+        const BUF: [u8; 3] = [0x01u8, 0x02u8, 0x03u8];
+        let host_ports = ["localhost:30000", "localhost:30001"];
+
+        let mut cmds = Cmds::new();
+        cmds.push(Box::new(Println::new("Sending a packet".to_string())));
+        let send_expr = SendExpr::new();
+        cmds.push(Box::new(Send::new(send_expr)));
+        let mut expectb = test_make_expectb_udp_ip(cmds, Some(&host_ports));
+
+        let sock = test_bind_udp_ip(host_ports[0]);
+        let builder = thread::Builder::new();
+
+        let th: Result<thread::JoinHandle<Result<usize, std::io::Error>>,
+            std::io::Error> =
+            builder.spawn(move || {
+println!("Receiving on socket {:?}", sock.local_addr().unwrap());
+            let mut actual_buf = [0; BUF.len()];
+            match sock.recv(&mut actual_buf) {
+                Err(e)=>Err(e),
+                Ok(size)=>{
+                    assert_eq!(size, actual_buf.len());
+                    assert_eq!(BUF, actual_buf);
+                    Ok(size)
+                },
+            }
+        });
+        assert!(th.is_ok());
+
+        expectb.execute().unwrap();
+
+        let res = th.unwrap().join();
+        assert!(res.is_ok());
+
+        let thread_res = res.unwrap();
+        assert!(thread_res.is_ok());
+        assert_eq!(thread_res.unwrap(), BUF.len());
+    }
+
+    #[test]
+    fn test_send_tcp_ip() {
+        println!("Testing TCP/IP send");
+        const BUF: [u8; 3] = [0x10u8, 0x20u8, 0x30u8];
+        let host_ports = ["localhost:30000"];
+
+        let mut cmds = Cmds::new();
+        cmds.push(Box::new(Println::new("Sending a packet".to_string())));
+        let send_expr = SendExpr::new();
+        cmds.push(Box::new(Send::new(send_expr)));
+        let th: Result<thread::JoinHandle<Result<usize, std::io::Error>>,
+            std::io::Error> = {
+            let m = Arc::new(Mutex::new(0));
+            let m_clone = m.clone();
+            let _dummy = m.lock().unwrap();
+            let builder = thread::Builder::new();
+
+            let th: Result<thread::JoinHandle<Result<usize, std::io::Error>>,
+                std::io::Error> = builder.spawn(move || {
+                let _dummy = m_clone.lock().unwrap();
+                let mut stream = test_bind_tcp_ip_listener(host_ports[0]);
+    println!("Receiving on stream {:?}", stream.local_addr().unwrap());
+                let mut actual_buf = [0; BUF.len()];
+                match stream.read(&mut actual_buf) {
+                    Err(e)=>Err(e),
+                    Ok(size)=>{
+                        assert_eq!(size, actual_buf.len());
+                        assert_eq!(BUF, actual_buf);
+                        Ok(size)
+                    },
+                }
+            });
+            th
+        };
+
+        assert!(th.is_ok());
+println!("making an Expectb");
+        let mut expectb = test_make_expectb_tcp_ip(cmds, &host_ports);
+        expectb.execute().unwrap();
+
+        let res = th.unwrap().join();
+        assert!(res.is_ok());
+
+        let thread_res = res.unwrap();
+        assert!(thread_res.is_ok());
+        assert_eq!(thread_res.unwrap(), BUF.len());
+    }
+
+    #[test]
+    fn test_cmdline_empty() {
+        let _app = parse_cmdline(&["expectb"]);
+    }
+
+    #[test]
+    fn test_cmdline_command_file_only() {
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect"]);
+
+        let cmdfile = app.value_of("CMDFILE").unwrap();
+        println!("Command file: {}", cmdfile);
+        assert_eq!(cmdfile, "cmdfile.bexpect");
+
+    }
+
+    #[test]
+    fn test_cmdline_iotype() {
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect", "fifo"]);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect", "fifo");
+    }
+
+    #[test]
+    fn test_cmdline_verbose() {
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect", "fifo"]);
+        assert!(!app.is_present("VERBOSE"));
+        println!("{} occurrences of -v", app.occurrences_of("VERBOSE"));
+        check_cmdfile_iotype(&app, "cmdfile.bexpect", "fifo");
+
+        let app = parse_cmdline(&["expectb", "-v", "cmdfile.bexpect", "fifo"]);
+        assert!(app.is_present("VERBOSE"));
+        assert_eq!(app.occurrences_of("VERBOSE"), 1);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect", "fifo");
+
+/* FIXME: enable this when I can figure out multiple -v flags
+        let app = parse_cmdline(&["expectb", "-v", "-v", "cmdfile.bexpect",
+            "fifo"]);
+        assert!(app.is_present("VERBOSE"));
+        assert_eq!(app.occurrences_of("VERBOSE"), 2);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect", "fifo");
+*/
+    }
+
+    #[test]
+    fn test_cmdline_io_args() {
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect", "fifo"]);
+        assert!(!app.is_present("IOARGS"));
+        assert_eq!(app.occurrences_of("IOARGS"), 0);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect", "fifo");
+
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect", "fifo",
+            "arg1"]);
+        assert!(app.is_present("IOARGS"));
+        assert_eq!(app.occurrences_of("IOARGS"), 1);
+        let args: Vec<_> = app.values_of("IOARGS").unwrap().collect();
+        assert_eq!(args.len(), 1);
+        println!("args: {:?}", args);
+        assert_eq!(args, ["arg1"]);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect", "fifo");
+
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect", "fifo",
+            "arg1", "arg2"]);
+        assert!(app.is_present("IOARGS"));
+        assert_eq!(app.occurrences_of("IOARGS"), 2);
+        let args: Vec<_> = app.values_of("IOARGS").unwrap().collect();
+        assert_eq!(args.len(), 2);
+        println!("args: {:?}", args);
+        assert_eq!(args, ["arg1", "arg2"]);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect", "fifo");
+    }
+
+    #[test]
+    // Verify we can create a socket from the command line arguments
+    fn test_cmdfile() {
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect",
+            "socket:inet, dgram, ip", "localhost:30000", "localhost:30001"]);
+        assert!(app.is_present("IOARGS"));
+        assert_eq!(app.occurrences_of("IOARGS"), 2);
+        let args: Vec<_> = app.values_of("IOARGS").unwrap().collect();
+        assert_eq!(args.len(), 2);
+        println!("args: {:?}", args);
+        assert_eq!(args, ["localhost:30000", "localhost:30001"]);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect", "socket:inet, dgram, ip");
+    }
+
+    // Verify that the command file name and I/O type are set properly
+    fn check_cmdfile_iotype(app: &ArgMatches,
+        expected_cmdfile: &str, expected_io: &str) {
+        let cmdfile = app.value_of("CMDFILE").unwrap();
+        println!("Command file: {}", cmdfile);
+        assert_eq!(cmdfile, expected_cmdfile);
+
+        let io = app.value_of("IO").unwrap();
+        println!("I/O type: {}", io);
+        assert_eq!(io, expected_io);
+    }
+
+    #[test]
+    fn test_expectb_print() {
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect",
+            "socket: inet, dgram, ip", "localhost:30000", "localhost:30001"]);
+        assert!(app.is_present("IOARGS"));
+        assert_eq!(app.occurrences_of("IOARGS"), 2);
+        let args: Vec<_> = app.values_of("IOARGS").unwrap().collect();
+        assert_eq!(args.len(), 2);
+        println!("args: {:?}", args);
+        assert_eq!(args, ["localhost:30000", "localhost:30001"]);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect",
+            "socket: inet, dgram, ip");
+        let input = "# From test_expectb\n".to_owned() +
+            "println \"Hi there\";\n";
+        let expectb = make_expectb(&app, &input);
+        assert!(expectb.is_ok());
+        expectb.unwrap().execute().unwrap();
+    }
+
+    #[test]
+    fn test_expectb_sleep() {
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect",
+            "socket: inet, dgram, ip", "localhost:30000", "localhost:30001"]);
+        assert!(app.is_present("IOARGS"));
+        assert_eq!(app.occurrences_of("IOARGS"), 2);
+        let args: Vec<_> = app.values_of("IOARGS").unwrap().collect();
+        assert_eq!(args.len(), 2);
+        println!("args: {:?}", args);
+        assert_eq!(args, ["localhost:30000", "localhost:30001"]);
+        check_cmdfile_iotype(&app, "cmdfile.bexpect",
+            "socket: inet, dgram, ip");
+        let input = "# From test_expectb\n".to_owned() +
+            "print \"Sleeping for two and a half seconds... \";\n" +
+            "sleep 2.5;\n" +
+            "println \"done!\";\n";
+        let expectb = make_expectb(&app, &input);
+        assert!(expectb.is_ok());
+        expectb.unwrap().execute().unwrap();
+    }
+
+    // Create an Expectb for a UDP/IP socket
+    fn test_make_expectb_udp_ip(cmds: Cmds, host_ports_opt: Option<&[&str]>)->
+        Expectb {
+        let address_family = "inet";
+        let sock_type = "dgram";
+        let protocol = "udp";
+        let attributes = [address_family, sock_type, protocol];
+        let host_ports = match host_ports_opt {
+            None=>&["localhost"],
+            Some(host_ports)=>host_ports,
+        };
+        let io = libexpectb::socket::Socket::new(&attributes, host_ports)
+            .unwrap();
+        Expectb::new(None, None, None, 3, io, cmds)
+    }
+
+    // Create an Expectb for a TCP/IP socket
+    fn test_make_expectb_tcp_ip(cmds: Cmds, host_ports: &[&str])->
+        Expectb {
+        let address_family = "inet";
+        let sock_type = "stream";
+        let protocol = "tcp";
+        let attributes = [address_family, sock_type, protocol];
+        let io = libexpectb::socket::Socket::new(&attributes, host_ports)
+            .unwrap();
+        Expectb::new(None, None, None, 3, io, cmds)
+    }
+
+    // Create a UDP socket from a given host:port string
+    fn test_bind_udp_ip(host_ports: &str)->UdpSocket {
+        let vec = host_ports.split(":").collect::<Vec<&str>>();
+        assert_eq!(vec.len(), 2);
+        let hints = AddrInfoHints {
+            socktype:   SockType::Datagram as i32,
+            protocol:   0,
+            address:    AddressFamily::Inet as i32,
+            flags:      0,
+        };
+        let addrinfos = match getaddrinfo(Some(&vec[0]), Some(&vec[1]),
+            Some(hints)) {
+            Err(e)=> panic!("DNS lookup error: {:?}", e),
+            Ok(addrinfos)=>addrinfos,
+        };
+        for addrinfo in addrinfos {
+            match UdpSocket::bind(addrinfo.unwrap().sockaddr) {
+                Err(_)=>continue,
+                Ok(sock)=>return sock,
+            }
+        }
+        panic!("Unable to make UDP/IP socket");
+    }
+
+    // Create a TCP socket from a given host:port string
+    fn test_bind_tcp_ip_listener(host_ports: &str)->TcpStream {
+        let vec = host_ports.split(":").collect::<Vec<&str>>();
+        assert_eq!(vec.len(), 2);
+        let hints = AddrInfoHints {
+            socktype:   SockType::Stream as i32,
+            protocol:   0,
+            address:    AddressFamily::Inet as i32,
+            flags:      0,
+        };
+        let addrinfos = match getaddrinfo(Some(&vec[0]), Some(&vec[1]),
+            Some(hints)) {
+            Err(e)=> panic!("DNS lookup error: {:?}", e),
+            Ok(addrinfos)=>addrinfos,
+        };
+
+        for addrinfo in addrinfos {
+            let sockaddr = addrinfo.unwrap().sockaddr;
+            let listener = match TcpListener::bind(sockaddr) {
+                Err(_)=>continue,
+                Ok(listener)=>listener,
+            };
+
+println!("Accepting connection");
+            let stream = match listener.accept() {
+                Err(_)=>continue,
+                Ok(result)=>result.0,
+            };
+
+            return stream;
+        }
+
+        panic!("Unable to make listening TCP/IP socket");
+    }
+
+    #[test]
+    fn test_send_hex_string() {
+        let input = "send x\"48 69 20 68 65 78 a\";\n".to_owned();
+        let lexer = Lexer::new(input.as_str());
+//        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>,
+//            &'static str>>::new();
+        let cmds = ProgramParser::new().parse(lexer)
+            .unwrap();
+        assert!(cmds.is_ok());
+        let cmds = cmds.unwrap();
+        println!("cmds: {}", cmds);
+        assert_eq!(cmds.len(), 1);
+    }
+
+    #[test]
+    fn test_send_text_string() {
+        let input = "send \"Hi text\n\";\n".to_owned();
+        let lexer = Lexer::new(input.as_str());
+//        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>,
+//            &'static str>>::new();
+        let cmds = ProgramParser::new().parse(lexer)
+            .unwrap();
+        assert!(cmds.is_ok());
+        let cmds = cmds.unwrap();
+        println!("cmds: {}", cmds);
+        assert_eq!(cmds.len(), 1);
+    }
+
+    #[test]
+    fn test_expect_hex_string() {
+        let input = "expect x\"48 69 20 68 65 78 a\";\n"
+            .to_owned();
+        let lexer = Lexer::new(input.as_str());
+//        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>,
+//            &'static str>>::new();
+        let cmds = ProgramParser::new()
+            .parse(lexer)
+            .unwrap();
+        assert!(cmds.is_ok());
+        let cmds = cmds.unwrap();
+        println!("cmds: {}", cmds);
+        assert_eq!(cmds.len(), 1);
+    }
+
+    #[test]
+    fn test_expect_text_string() {
+        let input = "expect \"Hi text\n\";\n".to_owned();
+        let lexer = Lexer::new(input.as_str());
+//        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>,
+//            &'static str>>::new();
+        let cmds = ProgramParser::new()
+            .parse(lexer)
+            .unwrap();
+        assert!(cmds.is_ok());
+        let cmds = cmds.unwrap();
+        println!("cmds: {}", cmds);
+        assert_eq!(cmds.len(), 1);
+    }
+
+    #[test]
+    fn test_send_text_string_execute() {
+        let input = "send \"Hi text\n\";\n";
+        let app = parse_cmdline(&["expectb", "cmdfile.bexpect",
+            "socket: inet, dgram, ip", "localhost:30000",
+            "localhost:30001"]);
+
+        let result = parse_and_execute(app, input);
+        assert!(if let Err(e) = result {
+            println!("Unexpected error: {}", e);
+            false
+        } else {
+            true
+        })
+    }
+*/
+}

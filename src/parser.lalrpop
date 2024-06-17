@@ -1,0 +1,449 @@
+// vi config stuff that doesn't actually appear to work automatically
+// vim: set ft=rust
+// vi: set ft=rust
+
+// Parsing functions
+
+use crate::lexer::{LexicalError, /*SimpleToken,*/ Tok, TokLoc};
+use crate::parser_error::ParserError;
+use crate::parsing_error::ParsingError;
+
+//use lalrpop_util::{ErrorRecovery};
+use libexpectb::cmd::{Break, Cmd, Cmds, Exit, ExitStatus, Expect,
+    Loop, Match, Print, Println, Send, Sleep, Try};
+use libexpectb::expect::{ExpectByte, ExpectExpr, ExpectLiteral};
+use libexpectb::send::{SendByte, SendExpr, SendLiteral};
+
+
+#[LALR]
+// Information that should be added to LALRPOP"s documentation:
+// ============================================================
+// The parse() function is defined by LALRPOP, using user-supplied
+// information. It is based on information in the first
+// declaration in the .lalrpop file. For the sake of example,
+// assume that there is an LALRPOP input file named
+// my_script.lalrpop in which the first declaration is:
+// 
+// 	pub MyScript: ScriptCmds = {
+// 		<cmds:Cmds*> => {
+// 			...
+// 		}
+// 	}
+// 
+// LALRPOP generates a temporary Rust file whose name is computed
+// by substituting ".rs" for ".lalrpop" in the name of the LALRPOP
+// input file. This file will be in the target directory under
+// the top level Rust tree.  In the example, LALRPOP will generate
+// an output file named my_script.rs.  The Rust file will contain
+// all of the definitions used in parsing.
+// 
+// The LALRPOP macro lalrmod_pop!() takes care of making sure
+// definitions from the generated rust file are available. It
+// is given the name of the LALRPOP file, minus the ".lalrpop",
+// which is also the name of the generated module. In the module,
+// LALRPOP will define a structure whose name is the concatonation
+// of the name of the first declaration and the string "Parser".
+// Calling the new() function creates a new parser, i.e.
+// 
+// 	    let script_parser = my_script::MyScriptParser::new();
+// 
+// A lexer struct is created and Iterator implemented for it.
+// The next() function of the Iterator trait returns one token
+// at a time. The type of the Iterator uses definitions in the
+// extern section of the LALRPOP input file.  This section
+// defines three types:
+// 
+// o	Location:   The location of the token
+// o	Error:      The error type returned from next().
+// o	Tok:        The actual token
+// 
+// The return type of next() is then:
+//
+// 	    Option<TokenInfo>
+// 
+// where TokenInfo uses the above definitions as follows:
+// 
+//      Result<(Location, Tok, Location), Error>
+// 
+// To perform the parse, the parse() function is called, possibly
+// passing various arguments and passing the lexer as the last
+// argument. In the case that only the lexer is passed, the
+// LALRPOP grammar statement just looks like:
+// 
+// 	    grammar;
+// 
+// and the call to parse, continuing the example, is:
+// 
+// 	    let parsed_data = script_parser.parser(lexer);
+// 
+// To pass more data to parse(), add the arguments to the grammar
+// statement. For exanple, to pass the name of the input file,
+// use the following grammar statement:
+// 
+// 	    grammar<'infile>(infile_name: &'infile str);
+// 
+// Then, pass the input file name before the lexer:
+// 
+// 	    let parsed_data = script_parser.parser(infile, lexer);
+// 
+// One especially useful argument to pass to parse() is a vector of
+// ErrorRecovery values. See the Error Recovery section of the
+// LALRPOP documentation for more information.
+//
+// Note: you can supply lifetimes on the grammar statement if your definitions
+// in the extern section require a lifetime.
+// 
+// The return type of the parse() function is constructed from
+// the type of the first declaration in the file. That type is
+// used to construct a Result<> value, with the type ParseError
+// as the type for error information. In the example, the return
+// type is parse() is:
+// 
+// 	    Result<ScriptCmds, ParseError>
+//
+// ======================================================================
+//
+// This specific to this parser.
+// 
+// Other than the top level rule, rules return:
+//
+//      Result<<something>, ParserError>
+//
+// where Some(true) means no error occurred during the parse, Some(false) means
+// an error occurred but parsing can continue without any recovery actions
+// required and None means an error occurred and parsing might be able resume
+// with recovery.
+
+grammar<'input>;
+
+pub Program: Result<Cmds, ParserError> = {
+    <cmds:Commands> => {
+println!("Parsed {} commands", cmds.clone().unwrap().len());
+        match cmds {
+            Err(e)=>println!("Parse failed {}", e),
+            Ok(_)=>println!("Parse succeeded"),
+        };
+        match cmds {
+            Err(_e)=>Err(ParserError::ParseFailed),
+            Ok(cmds)=>Ok(cmds),
+        }
+    }
+}
+
+// It's possible that the LALRPOP parser didn't detect a parsing problem and
+// will return a good status, but an error that didn't abort the parse occurred.
+// It's still an error, which is why we return a Result<_> here.
+Commands: Result<Cmds, ParsingError> = {
+    <cmd_vec:Command*>=>{
+
+        let mut cmds = Cmds::new();
+        let mut failed = false;
+
+        for boxed_cmd in cmd_vec {
+            // FIXME: instead of using an Result, maybe should use something
+            // that has Ok, Err and Fatal. Or maybe use a Result.
+            match boxed_cmd {
+                Err(e) => {
+                    if let ParsingError::RecoveryNeeded = e {
+                        println!("Giving up after one failure");
+                        return Err(e);
+                    }
+                    failed = true;
+                },
+                Ok(cmd)=>cmds.push(cmd),
+            }
+        }
+
+        if failed {
+            Err(ParsingError::NoRecovery)
+        } else {
+            Ok(cmds)
+        }
+    }
+}
+
+Command: Result<Box<dyn Cmd>, ParsingError> = {
+    <BreakCmd>,
+    <ExitCmd>,
+    <ExpectCmd>,
+    <LoopCmd>,
+    <MatchCmd>,
+    <PrintCmd>,
+    <PrintlnCmd>,
+//    <SendCmd>,
+    <SleepCmd>,
+}
+
+BreakCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Break Semicolon=>Ok(Box::new(Break::new()))
+}
+
+ExitCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Exit <status:ExitStatus> Semicolon=>Ok(Box::new(Exit::new(status)))
+}
+
+ExitStatus: ExitStatus = {
+    ExitSuccess => ExitStatus::Success,
+    ExitFailure => ExitStatus::Failure,
+}
+
+ExpectCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Expect <expr:ExpectExpr> Semicolon=>{
+        match expr {
+            Err(e)=>Err(e),
+            Ok(expr)=>Ok(Box::new(Expect::new(expr))),
+        }
+    }
+}
+
+ExpectExpr: Result<ExpectExpr, ParsingError> = {
+    <literals:ExpectLiteral*>=> {
+        let mut s = ExpectExpr::new();
+
+        for mut literal in literals {
+            s.append(&mut literal);
+        }
+
+        Ok(s)
+    }
+}
+
+ExpectLiteral: ExpectLiteral = {
+    HexStringStart <expect_byte:ExpectByte> Quote=>{
+        let mut literal = ExpectLiteral::new();
+
+        literal.push(expect_byte);
+
+        literal
+    },
+//
+//    <text_string:TextString>=>{
+//        let mut literal = ExpectLiteral::new();
+//
+//        if let Tok::TextString(SimpleToken {
+//                info: LexerTokenInfo {lineno, col, string}
+//            }) = text_string {
+//            literal.append_str(&string);
+//        }
+//        literal
+//    }
+}
+
+ExpectByte: ExpectByte = {
+    <_expect_byte:Integer>=>{
+/*
+
+        if let Tok::Integer(IntegerToken {
+            info: _, // LexerTokenInfo {_lineno, _col, _string},
+            value: value,
+            }) = expect_byte {
+            return ExpectByte::new(value as u8, 0);
+        }
+*/
+        // FIXME: clean up
+        panic!("Not an IntegerToken");
+    }
+}
+
+LoopCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Loop LBrace <cmds:Commands> RBrace=>{
+        match cmds {
+            Err(e)=>Err(e),
+            Ok(cmds)=>Ok(Box::new(Loop::new(cmds))),
+        }
+    }
+}
+
+MatchCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Match LBrace <tries:TryClauses> RBrace=>{
+        match tries {
+            Err(e)=>Err(e),
+            Ok(tries)=>Ok(Box::new(Match::new(tries, None))),
+        }
+    },
+    Match LBrace <tries:TryClauses> <otherwise:OtherwiseClause> RBrace=>{
+        match tries {
+            Err(e)=>Err(e),
+            Ok(tries)=>{
+                match otherwise {
+                    Err(e)=>Err(e),
+                    Ok(otherwise)=>
+                        Ok(Box::new(Match::new(tries, Some(otherwise)))),
+                }
+            }
+        }
+    },
+}
+
+TryClauses: Result<Vec<Try>, ParsingError> = {
+    <try_clauses:TryClause+>=>{
+        let mut clauses = Vec::<Try>::new();
+
+        for try_clause in try_clauses {
+            match try_clause {
+                Err(e)=>return Err(e),
+                Ok(try_clause)=>clauses.push(try_clause),
+            }
+        }
+
+        Ok(clauses)
+    }
+}
+
+TryClause: Result<Try, ParsingError> = {
+    Try <expect_expr:ExpectExpr> LBrace <cmds:Commands> RBrace=>{
+        match expect_expr {
+            Err(e)=>Err(e),
+            Ok(expect_expr)=>{
+                match cmds {
+                    Err(e)=>Err(e),
+                    Ok(cmds)=>Ok(Try::new(expect_expr, cmds)),
+                }
+            },
+        }
+    }
+}
+
+OtherwiseClause: Result<Cmds, ParsingError> = {
+    Otherwise LBrace <cmds:Commands> RBrace=>{
+        match cmds {
+            Err(e)=>Err(e),
+            Ok(cmds)=>Ok(cmds),
+        }
+    }
+}
+
+PrintCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Print <strings:TextStrings> Semicolon=>
+        Ok(Box::new(Print::new(strings.to_string())))
+}
+
+PrintlnCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Println <strings:TextStrings> Semicolon=>
+        Ok(Box::new(Println::new(strings.to_string())))
+}
+
+SendCmd: Result<Box<Send>, ParsingError> = {
+    Send <expr:SendExpr> Semicolon=>{
+println!("SendCmd: returning Box::new(Send::new...)");
+        Ok(Box::new(Send::new(expr)))
+    }
+}
+
+SendExpr: SendExpr = {
+    HexStringStart <send_literals: SendLiteral*> Quote=>{
+        let mut s = SendExpr::new();
+
+        for mut literal in send_literals {
+                s.append(&mut literal);
+        }
+
+        s
+    }
+}
+
+SendLiteral: SendLiteral = {
+    HexStringStart <send_byte:SendByte> Quote=>{
+        let mut literal = SendLiteral::new();
+
+        literal.push(send_byte);
+
+        literal
+    },
+
+//    <text_string:TextString>=>{
+//eprintln!("SendString::TextString recognized test string");
+//        let mut literal = SendLiteral::new();
+//
+//        if let Tok::TextString(SimpleToken {
+//                info: LexerTokenInfo {lineno, col, string}
+//            }) = text_string {
+//            literal.append_str(&string);
+//        }
+//        literal
+//    }
+}
+
+SendByte: SendByte = {
+    <_send_byte:Integer>=>{
+/*
+        if let Tok::Integer(IntegerToken {
+            info: _, // LexerTokenInfo {_lineno, _col, _string},
+            value: value,
+            }) = send_byte {
+            return SendByte::new(value as u8);
+        }
+*/
+        // FIXME: clean up
+        panic!("Not an IntegerToken");
+    }
+}
+
+TextStrings: String = {
+    <strings:TextString+>=>{
+	    let mut s = String::new();
+        s.push('X');
+	
+		for _string in strings {
+/*
+		    if let Tok::TextString(SimpleToken {
+			    info: LexerTokenInfo {lineno, col, string},
+                }) = string {
+                s += string;
+		    } else {
+                panic!("TextStrings: failed to get TextString");
+		    }
+*/
+		}
+
+		s   
+	    }
+}
+
+SleepCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Sleep <duration:Float> Semicolon=> {
+        match duration {
+            Tok::Float(dur)=>{
+                match dur.parse::<f64>() {
+                    Err(e)=>
+                        panic!("Internal error: float conversion failed: {}",
+                        e),
+                Ok(duration_f64)=>Ok(Box::new(Sleep::new(duration_f64))),
+                }
+            },
+            _=>panic!("SleepCmd: failed to get Float"),
+        }
+    }
+}
+
+extern {
+    type Location = TokLoc<'input>;
+    type Error = LexicalError<'input>;
+
+    enum Tok<'input> {
+        Break=>Tok::Break(_),
+        Colon=>Tok::Colon(_),
+        Exit=>Tok::Exit(_),
+        ExitFailure=>Tok::ExitFailure(_),
+        ExitSuccess=>Tok::ExitSuccess(_),
+        Expect=>Tok::Expect(_),
+        Integer=>Tok::Integer(_),
+        HexStringStart=>Tok::HexStringStart(_),
+        Id=>Tok::Id(_),
+        LBrace=>Tok::LBrace(_),
+        Loop=>Tok::Loop(_),
+        Match=>Tok::Match(_),
+        Float=>Tok::Float(_),
+        Otherwise=>Tok::Otherwise(_),
+        Print=>Tok::Print(_),
+        Println=>Tok::Println(_),
+        Quote=>Tok::Quote(_),
+        RBrace=>Tok::RBrace(_),
+        Semicolon=>Tok::Semicolon(_),
+        Send=>Tok::Send(_),
+        Sleep=>Tok::Sleep(_),
+        Try=>Tok::Try(_),
+        TextString=>Tok::TextString(_),
+        Invalid=>Tok::Invalid(_),
+    }
+}

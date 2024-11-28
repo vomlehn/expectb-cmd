@@ -116,7 +116,7 @@ use libexpectb::send::{SendByte, SendExpr, SendLiteral};
 
 grammar<'input>;
 
-pub Program: Result<Cmds, ParserError> = {
+pub Program: &'input Result<Cmds, ParserError> = {
     <cmds:Commands> => {
 println!("Parsed {} commands", cmds.clone().unwrap().len());
         match cmds {
@@ -124,8 +124,8 @@ println!("Parsed {} commands", cmds.clone().unwrap().len());
             Ok(_)=>println!("Parse succeeded"),
         };
         match cmds {
-            Err(_e)=>Err(ParserError::ParseFailed),
-            Ok(cmds)=>Ok(cmds),
+            Err(_e)=>&Err(ParserError::ParseFailed),
+            Ok(cmds)=>&Ok(cmds),
         }
     }
 }

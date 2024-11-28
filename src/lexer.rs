@@ -611,9 +611,10 @@ impl<'input> Lexer<'input> {
 }
 
 impl<'input> Iterator for Lexer<'input> {
-    type Item = ParserItem<'input>;
+    type Item = &'input ParserItem<'input>;
 
-    fn next(&'input mut self) -> Option<Self::Item> {
+    //fn next(&'input mut self) -> Option<Self::Item> {
+    fn next<'a>(&mut self) -> Option<Self::Item> {
         loop {
             let c = self.next_char();
 
@@ -629,32 +630,32 @@ impl<'input> Iterator for Lexer<'input> {
                 Some(':')=>{
                     let token = self.token();
                     let tok_loc = self.tok_loc();
-                    return Some(ParserItem::from(LexerItem {
+                    return Some(&ParserItem::from(LexerItem {
                         res: Ok((Tok::Colon(token), tok_loc)),
                     }))
                 },
                 Some(';')=>{
                     let token = self.token();
                     let tok_loc = self.tok_loc();
-                    return Some(ParserItem::from(LexerItem {
+                    return Some(&ParserItem::from(LexerItem {
                         res: Ok((Tok::Semicolon(token), tok_loc)),
                     }))
                 },
                 Some('{')=>{
                     let token = self.token();
                     let tok_loc = self.tok_loc();
-                    return Some(ParserItem::from(LexerItem {
+                    return Some(&ParserItem::from(LexerItem {
                         res: Ok((Tok::LBrace(token), tok_loc)),
                     }))
                 },
                 Some('}')=>{
                     let token = self.token();
                     let tok_loc = self.tok_loc();
-                    return Some(ParserItem::from(LexerItem {
+                    return Some(&ParserItem::from(LexerItem {
                         res: Ok((Tok::RBrace(token), tok_loc)),
                     }))
                 }
-                Some('"')=>return Some(ParserItem::from(self.text_string())),
+                Some('"')=>return Some(&ParserItem::from(self.text_string())),
                 Some(' ') | Some('\t')=>self.skip_whitespace(),
                 Some('#')=>self.comment(),
                 Some('x')=>{
@@ -663,19 +664,19 @@ impl<'input> Iterator for Lexer<'input> {
                     self.start();
                     let c = self.cur_char();
                     match c {
-                        None=>return Some(ParserItem::from(self.invalid())),
-                        Some('"')=>return Some(ParserItem::from(LexerItem {
+                        None=>return Some(&ParserItem::from(self.invalid())),
+                        Some('"')=>return Some(&ParserItem::from(LexerItem {
                             res: Ok((Tok::HexStringStart(self.token()),
                                 self.tok_loc()))})),
-                        Some(_)=>return Some(ParserItem::from(self.keyword_cont())), 
+                        Some(_)=>return Some(&ParserItem::from(self.keyword_cont())), 
                     } 
                 }, 
                 Some('a'..='w') | Some('y'..='z') | Some('A'..='Z') |
                     Some('_')=>
-                    return Some(ParserItem::from(self.keyword())),
+                    return Some(&ParserItem::from(self.keyword())),
                 Some('0'..='9') | Some('.') | Some('+') | Some('-')=>
-                    return Some(ParserItem::from(self.number())),
-                Some(_)=>return Some(ParserItem::from(self.invalid())),
+                    return Some(&ParserItem::from(self.number())),
+                Some(_)=>return Some(&ParserItem::from(self.invalid())),
             };
         }
     }

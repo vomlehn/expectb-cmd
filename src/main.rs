@@ -920,30 +920,30 @@ println!("Accepting connection");
 
     #[test]
     fn test_compile_send() {
-        assert_eq!(compile_to_string("send [48 69];"), "send [72, 105]");
+        assert_eq!(compile_to_string("send [48 69];"), "send [48 69];");
     }
 
     #[test]
     fn test_compile_send_multiple_literals() {
-        assert_eq!(compile_to_string("send [01] [2 ff];"), "send [1, 2, 255]");
+        assert_eq!(compile_to_string("send [01] [2 ff];"), "send [01 02 ff];");
     }
 
     #[test]
     fn test_compile_send_empty() {
-        assert_eq!(compile_to_string("send [];"), "send []");
+        assert_eq!(compile_to_string("send [];"), "send [];");
     }
 
     #[test]
     fn test_compile_send_text() {
         assert_eq!(compile_to_string("send \"Hi\" [0a];"),
-            "send [72, 105, 10]");
+            "send [48 69 0a];");
     }
 
     #[test]
     fn test_compile_send_escapes() {
         // In the script, the string is "a\r\n\\b"
         assert_eq!(compile_to_string("send \"a\\r\\n\\\\b\";"),
-            "send [97, 13, 10, 92, 98]");
+            "send [61 0d 0a 5c 62];");
     }
 
     #[test]
@@ -968,9 +968,22 @@ println!("Accepting connection");
     #[test]
     fn test_compile_print_strings() {
         assert_eq!(compile_to_string("print \"one\" \" two\";"),
-            "print one two");
+            "print \"one two\";");
         assert_eq!(compile_to_string("println \"a\\r\\nb\";"),
-            "println a\r\nb");
+            "println \"a\\r\\nb\";");
+    }
+
+    #[test]
+    fn test_compile_round_trip() {
+        // Commands display as script text that compiles to the same commands
+        let script = "loop { send \"hi\\r\\n\"; match { \
+            try \"A\" [0a:0f] { println \"got A\"; break; } \
+            otherwise { exit failure; } } sleep 0.5; }";
+        let displayed = compile_to_string(script);
+        assert_eq!(displayed, "loop { send [68 69 0d 0a]; match { \
+            try [41 0a:0f] { println \"got A\"; break; } \
+            otherwise { exit failure; } } sleep 0.5; }");
+        assert_eq!(compile_to_string(&displayed), displayed);
     }
 
     #[test]
@@ -1002,14 +1015,13 @@ println!("Accepting connection");
     #[test]
     fn test_compile_expect_text() {
         assert_eq!(compile_to_string("expect \"A\" [42];"),
-            "expect [A:255, B:255]");
+            "expect [41 42];");
     }
 
     #[test]
     fn test_compile_expect_masks() {
-        // ExpectExpr displays bytes as chars, followed by the mask in decimal
         assert_eq!(compile_to_string("expect [41:F0 0a];"),
-            "expect [A:240, \n:255]");
+            "expect [41:f0 0a];");
     }
 
     #[test]

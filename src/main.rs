@@ -3,7 +3,6 @@
  */
 
 use clap::{Arg, App, ArgMatches};
-use lalrpop_util::{ErrorRecovery, ParseError};
 use libc::{EXIT_FAILURE, EXIT_SUCCESS};
 use std::{env, process};
 use std::fs::read_to_string;
@@ -11,7 +10,6 @@ use std::time::Duration;
 use std::io;
 use thiserror::Error;
 
-use crate::lexer::{LexicalError, Tok, TokLoc};
 use libexpectb::{Expectb, ExpectbExecutorError};
 use libexpectb::debug::set_debug;
 use nix::sys::time::TimeSpec;
@@ -231,8 +229,6 @@ fn parse_timeout(value: Option<&str>)->Result<Option<TimeSpec>, ExpectbAppError>
 //    Result<Cmds, ExpectbAppError<L, T, E>> {
 pub fn compile<'err, 'inp>(input: &'inp str)->
     Result<Cmds, ExpectbAppError> {
-    type ErrorRecoveryType<'a> = Vec::<ErrorRecovery<usize, Tok<'a>,
-        &'static str>>;
 libexpectb::debug!("compile: Input is {}", input);
     let lexer = Lexer::new(&input);
 

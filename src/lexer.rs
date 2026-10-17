@@ -225,65 +225,6 @@ impl<'input> Default for TokLoc<'input> {
     }
 }
 
-// Basis for tokens of all different types
-pub trait LexerToken<'input> {
-    fn me(&mut self)->&mut TokLoc<'input>;
-    fn offset(&mut self)->usize
-        { self.me().offset }
-    fn set_offset(&mut self, offset: usize)
-        { self.me().offset = offset; }
-    fn lineno(&mut self)->usize
-        { self.me().lineno }
-    fn set_lineno(&mut self, lineno: usize)
-        { self.me().lineno = lineno; }
-    fn col(&mut self)->usize
-        { self.me().col }
-    fn set_col(&mut self, col: usize)
-        { self.me().col = col; }
-    fn input(&mut self)->&'input str
-        { self.me().input }
-    fn set_input(&mut self, input: &'input str)
-        { self.me().input = input; }
-}
-
-impl<'input> fmt::Debug for dyn LexerToken<'input> {
-    fn fmt(&self, f: &mut fmt::Formatter)->fmt::Result {
-        write!(f, "{:?}", "self.string()")
-    }
-}
-
-impl<'input> fmt::Display for dyn LexerToken<'input> {
-    fn fmt(&self, f: &mut fmt::Formatter)->fmt::Result {
-        write!(f, "{:?}", "self.string()")
-    }
-}
-
-impl<'input> PartialEq for dyn LexerToken<'input> {
-    fn eq(&self, r: &Self)->bool {
-        self == r
-    }
-}
-
-// For simple tokens that don't have an values
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SimpleToken<'input> {
-    pub token:  &'input str,
-}
-
-impl<'input> SimpleToken<'input> {
-    pub fn new(token: &'input str) -> SimpleToken<'input> {
-        SimpleToken {
-            token:   token,
-        }
-    }
-}
-
-impl<'input> fmt::Display for SimpleToken<'input> {
-    fn fmt(&self, f: &mut fmt::Formatter)->fmt::Result {
-        write!(f, "{}", self.token)
-    }
-}
-
 // Parse information
 // * chars      Holds indices into the UTF-8 charactgers in input
 //

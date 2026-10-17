@@ -65,7 +65,7 @@ fn main() {
     let args_as_str: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let status = match expectb_app_from_args(args_as_str) {
         Err(e)=>{
-            println!("Final status is an error: {}", e);
+            eprintln!("Final status is an error: {}", e);
             EXIT_FAILURE
         },
         Ok(_)=>EXIT_SUCCESS,
@@ -92,7 +92,6 @@ fn parse_and_execute<'input>(app: ArgMatches, input: &'input str)->
         Err(e)=>return Err(e),
         Ok(expectb)=>expectb,
     };
-libexpectb::debug!("is_present(NOEXECUTE) {}", app.is_present("NOEXECUTE"));
 
     match app.is_present("NOEXECUTE") {
         true=>Ok(()),
@@ -161,7 +160,7 @@ fn parse_cmdline(args: &[&str])->ArgMatches {
              .value_name("io-args"))
         .get_matches_from(args);
     set_debug(app.is_present("DEBUG"));
-    libexpectb::debug!("Parsing {:?}", args);
+    libexpectb::debug!("Command line {:?}", args);
     app
 }
 
@@ -177,12 +176,11 @@ fn make_expectb<'input>(app: &ArgMatches, input: &'input str)->
     let args: Vec::<&str>;
 
     if !app.is_present("IOARGS") {
-        libexpectb::debug!("No IOARGS");
         args = Vec::<&str>::new();
     } else {
         assert_ne!(app.occurrences_of("IOARGS"), 0);
         args = app.values_of("IOARGS").unwrap().collect();
-        libexpectb::debug!("IOARGS are {:?}", args);
+        libexpectb::debug!("I/O arguments are {:?}", args);
     }
 
     let io_info = app.value_of("IO").unwrap();
@@ -229,13 +227,10 @@ fn parse_timeout(value: Option<&str>)->Result<Option<TimeSpec>, ExpectbAppError>
 //    Result<Cmds, ExpectbAppError<L, T, E>> {
 pub fn compile<'err, 'inp>(input: &'inp str)->
     Result<Cmds, ExpectbAppError> {
-libexpectb::debug!("compile: Input is {}", input);
     let lexer = Lexer::new(&input);
 
     let parser = parser::ProgramParser::new();
-libexpectb::debug!("compile: Lexer {:?}", lexer);
     let p = parser.parse(lexer);
-libexpectb::debug!("compile: back from parse");
 
     match p {
         Err(e) => Err(ExpectbAppError::ParseError(e.to_string())),
@@ -258,12 +253,6 @@ libexpectb::debug!("compile: back from parse");
 */
 }
 
-// FIXME: remove this
-//pub fn dummy<'input>(lexer: &'input Lexer) {
-pub fn dummy<'input>(lexer: Lexer) {
-    libexpectb::debug!("dummy: lexer {:?}", lexer);
-}
-
 // This parses off the I/O type and an associated specifiers
 //
 // * io_info    I/O type and attributes. If there are no
@@ -281,8 +270,6 @@ pub fn dummy<'input>(lexer: Lexer) {
 //              Naturally, commas are excluded from attributes
 //              but all other characters are allowed.
 fn make_io(io_info: &str, args: Vec::<&str>)->Box<dyn Io> {
-libexpectb::debug!("make_io: io_info {}", io_info);
-
     let (io_type, io_attrs) = match io_info.find(':') {
         None=>{
             (io_info, Vec::<&str>::new())
@@ -297,7 +284,8 @@ libexpectb::debug!("make_io: io_info {}", io_info);
             (&io_info[..pos], trimmed_attrs)
         },
     };
-    libexpectb::debug!("io_type {} args {:?}", io_type, args);
+    libexpectb::debug!("I/O type {} attributes {:?} arguments {:?}", io_type,
+        io_attrs, args);
 
     let io_res = match io_type {
         "socket"=>Socket::new(&io_attrs, &args),
@@ -984,6 +972,36 @@ println!("Accepting connection");
             try [41 0a:0f] { println \"got A\"; break; } \
             otherwise { exit failure; } } sleep 0.5; }");
         assert_eq!(compile_to_string(&displayed), displayed);
+    }
+
+    #[test]
+    fn test_compile_eprint_strings() {
+        assert_eq!(compile_to_string("eprint \"one\" \" two\";"),
+            "eprint \"one two\";");
+        assert_eq!(compile_to_string("eprintln \"a\\r\\nb\";"),
+            "eprintln \"a\\r\\nb\";");
+    }
+
+    #[test]
+    fn test_compile_sleep() {
+        assert_eq!(compile_to_string("sleep 1;"), "sleep 1;");
+        assert_eq!(compile_to_string("sleep 0;"), "sleep 0;");
+        assert_eq!(compile_to_string("sleep 2.5;"), "sleep 2.5;");
+        assert_eq!(compile_to_string("sleep 1e1 ;"), "sleep 10;");
+        assert_eq!(compile_to_string("loop { sleep 3; break; }"),
+            "loop { sleep 3; break; }");
+    }
+
+    #[test]
+    fn test_compile_sleep_negative() {
+        match compile("sleep -1;") {
+            Ok(cmds)=>panic!("expected an error, got {}", cmds),
+            Err(ExpectbAppError::ParseError(msg))=>{
+                assert!(msg.contains("Line 1: column 7: "), "{}", msg);
+                assert!(msg.contains("Invalid sleep time \"-1\""), "{}", msg);
+            },
+            Err(e)=>panic!("unexpected error {}", e),
+        }
     }
 
     #[test]

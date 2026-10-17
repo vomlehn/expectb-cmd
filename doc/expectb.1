@@ -1,186 +1,342 @@
-.\" t
-.\" This is the man page for expectb command
-.\" This document uses mdoc macros for formattin
-.Dd July 4, 2022
+.\" This is the man page for the expectb command
+.\" This document uses mdoc macros for formatting
+.Dd October 17, 2026
+.Dt EXPECTB 1
 .Os Linux
-.Dt expectb 1
-.\" Man page for the expectb utility
 .Sh NAME
 .Nm expectb
-.Nd Low-level send/expect utility for I/O testing
-.\"
+.Nd low-level send/expect utility for I/O testing
 .Sh SYNOPSIS
-.Nm expectb 
-.Op Fl hinv
-.Op Fl F addr-family
-.Op Fl P protocol
-.Op Fl r retries
-.Op Fl t timeout
-.Op Fl T sock-type
-.Op Cm -xxx
-.Pa cmdfile 
-.Ar addr:port
-.Op destaddr:destport
-.\"
+.Nm
+.Op Fl dhnv
+.Op Fl m Ar max-buffer
+.Op Fl r Ar max-retries
+.Op Fl t Ar timeout
+.Ar cmdfile
+.Ar io-type Ns Op : Ns Ar attributes
+.Op Ar io-args ...
 .Sh DESCRIPTION
-.Ss Using \.Bl
-Maybe:
-.Bl -column -offset indent "widthforthecolumn" "widthforthecolumn" "widthforthecolumn"
-.It Some1 Ta Some2 Ta Some2
-.It one slfjsdflk sdlfjsld sldfkjsdlf asdlfk Ta two slkslk slkdsf sldkfj Ta three sldfj asdlfk asdf
+.Nm
+runs a script of commands that send bytes to an I/O object, such as a
+network socket, and check the bytes that come back.
+It is meant for testing software that speaks a byte-oriented protocol:
+the script plays the other end of the conversation and
+.Nm
+exits with a failure status as soon as the software under test says
+something unexpected.
+.Pp
+The script in
+.Ar cmdfile
+is parsed completely before anything is executed, so a script with a
+syntax error does nothing.
+The I/O object is given by
+.Ar io-type ,
+its
+.Ar attributes
+and the
+.Ar io-args
+that follow; see
+.Sx I/O OBJECTS .
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl d , Fl Fl debug
+Print debugging information on standard error, including each command
+as it is executed.
+.It Fl h , Fl Fl help
+Print a help message and exit.
+.It Fl m Ar max-buffer , Fl Fl max-buffer Ns = Ns Ar max-buffer
+Maximum buffer size.
+This is accepted but currently has no effect.
+.It Fl n , Fl Fl no-execute
+Parse
+.Ar cmdfile
+and report any errors, but don't execute it.
+The I/O object is still created.
+.It Fl r Ar max-retries , Fl Fl max-retries Ns = Ns Ar max-retries
+Maximum number of reads a single
+.Ic expect
+or
+.Ic match
+command may issue while waiting for input, or
+.Dq none
+for no limit.
+The default is 3.
+.It Fl t Ar timeout , Fl Fl timeout Ns = Ns Ar timeout
+Maximum number of seconds a single
+.Ic expect
+or
+.Ic match
+command waits for input, as a positive number such as
+.Dq 2.5 ,
+or
+.Dq none
+to wait forever.
+The default is 1.0.
+.It Fl v , Fl Fl verbose
+Accepted but currently has no effect.
 .El
-.Ss Trying tbl
-.TS
-tab(@);
-c c c
-l l l.
-T{Some1T}@T{Some2T}@T{Some2T}
-one slfjsdflk sdlfjsld sldfkjsdlf asdlfk@two slkslk slkdsf sldkfj@three sldfj asdlfk asdf
-.TE
-.Ss Subsection
-lsdfjsldfkj
-.Ss Subsection
-msdfl s fldkf sdf saf
-.\"
-.\"stuff stuff stuff
-.\".TS
-.\"expand tab(@);
-.\"c c c
-.\"l l l.
-.\"Header1@Header2@Header3
-.\"This@T{Is something to be wrapped
-.\"T}@and last column
-.\"one@two@thre
-.\".TE
-.\".\"
-.\"Now, try some paragraph macros
-.\".HP
-.\"blah blah
-.\".IP tag
-.\"blah blah
-.\".tP
-.\"blah blah
-.\".\"
-.\".TS
-.\"expand tab(@);
-.\"c c c c c
-.\"l l l l l.
-.\"Type@Argument@Arg2@Arg3@Notes
-.\"_
-.\"socket@family:type:protocol@addr[:port[:listen]]@addr[:port]@T{Arg3 alllowed only if type is dgram, packet, raw, rdm, or reqpacket, Listen allowed only if type = stream
-.\"T}
-.\"file@path
-.\"stream@family:protocol:addr:port:listen@If listen is "no", the socket will be connected, otherwise expectb will accept one connection.
-.\".TE
-.\".\"
-.\"Type is dgram, packet, raw, rdn, seqpacket, stream
-.\"Family defaults to "inet".
-.\".\"
-.\"Protocol defaults to "ip".
-.\".\"
-.\"Expectb takes the following options:
-.\".\"
-.\".TS
-.\"expand tab(@);
-.\"c c c
-.\"l l l.
-.\"Short option@Long option@Description
-.\"_
-.\"-h@--help@T{Print help message
-.\"T}
-.\"-n@--no-execute@T{Parse the command file but don't execute it
-.\"T}
-.\"-r max-retries@--max-retries=max-retries@T{Applies only to network sockets. This is the maximum number of retries for network sockets. This can be either an integer or "none" if there is no limit on the number of retries. If the number of retries exceeds this value, expectb will exit with a failure status. This is measured in the number of recv(2) system calls issued. Default 3.
-.\"T}
-.\"-t timeout@--timeout=timeout@T{Maximum number of seconds to wait for data. This is "none" to wait indefinitely or a floating point value. If a timeout occurs, expectb will exit with a failure status. Default 5 seconds.
-.\"T}
-.\"-v@--verbose@T{Print commands as they are executed.
-.\"T}
-.\".TE
-.\".\"
-.\"Expectb requires a minimum of two arguments. In the case that network datagrams
-.\"are being used, a third argument is required.
-.\".\"
-.\".TS
-.\"tab(;);
-.\"l l.
-.\"Argument;Description
-.\"cmdfile;T{The path to a text file with expectb commands to be executed. The file name will customarily end with .expectb, though this is not requred.
-.\"T}
-.\"addr;port;T{The address and port of a socket to be created. For stream sockets this is the network address and port to which software under test will connect if the -l or --listen flags are used. If the -l and --listen flags are not used for a stream socket, this will be the network address and port to which a connection will be made. For non-stream sockets, this is the network address and port used to receive data.
-.\"T}
-.\"destaddr;destport;T{Network address and port used to send data to the address and port specified in the second argument
-.\"T}
-.\".TE
-.\".\"
-.\"Address family (also referred to as the domain)
-.\".\"
-.\".TS
-.\"l l l l l.
-.\"unix	local	inet	ax25	ipx
-.\"appletalk	x25	inet6	decnet	key
-.\"netlink	packet	rds	pppox	llc
-.\"ib	mpls	can	tipc	bluetooth
-.\"alg	vsock	kcm	xdp
-.\".TE
-.\".\"
-.\"Type
-.\".TS
-.\"l l l l l.
-.\"stream	dgram	seqpacket	raw	rdm
-.\"packet
-.\".TE
-.\".\"
-.\"Protocol
-.\".\"
-.\"See getprotoent(3)
-.\".\"
-.\".Sh EXPECTB COMMAND FILES
-.\"The format of expectb command files will be documented here. This includes:
-.\".br
-.\"lines with whitespace
-.\".br
-.\"comments
-.\".br
-.\"break
-.\".br
-.\"exit
-.\".br
-.\"expect
-.\".br
-.\"loop
-.\".br
-.\"match
-.\".br
-.\"print
-.\".br
-.\"println
-.\".br
-.\"send
-.\".br
-.\".\"
-.\".\"
-.\".Sh EXAMPLES
-.\"There will be examples of expectb command files here.
-.\".\"
-.\".Sh SEE ALSO
-.\"accept(2), libexpectb(3), getprotoent(3), listen(2), protocols(5), socket(2),
-.\".\"
-.\".\" Use whatever
-.\".\".Sh OPTIONS
-.\".\"
+.Sh I/O OBJECTS
+The only
+.Ar io-type
+currently supported is
+.Cm socket :
+.Bd -literal -offset indent
+socket[:family[,type[,protocol[,flags]]]] host:port [localhost:localport]
+.Ed
+.Pp
+The attributes are:
+.Bl -tag -width protocol
+.It Ar family
+The address family, such as
+.Cm inet ,
+.Cm inet6
+or
+.Cm unix .
+Most Linux address family names are accepted, without their
+.Dv AF_
+prefix.
+If omitted, the family is chosen from the address.
+.It Ar type
+The socket type:
+.Cm stream
+(the default),
+.Cm dgram ,
+.Cm raw ,
+.Cm rdm
+or
+.Cm seqpacket .
+.It Ar protocol
+A protocol name from
+.Pa /etc/protocols ,
+such as
+.Cm tcp
+or
+.Cm udp .
+If omitted, the default protocol for the type is used.
+.It Ar flags
+.Cm passive
+to wait for a connection rather than make one.
+Only meaningful for
+.Cm stream
+sockets.
+.El
+.Pp
+For
+.Cm stream
+sockets,
+.Nm
+connects to
+.Ar host : Ns Ar port .
+With the
+.Cm passive
+flag, it instead listens on
+.Ar host : Ns Ar port
+and accepts one connection.
+.Pp
+The other socket types are handled as datagram sockets.
+.Nm
+connects to
+.Ar host : Ns Ar port ,
+so data is sent to that address and only data from it is received.
+The local end of the socket is bound to
+.Ar localhost : Ns Ar localport
+if given, or otherwise to an unused port on
+.Dq localhost .
+.Sh COMMAND FILES
+A command file is a sequence of commands.
+Simple commands end with a semicolon; commands that contain other
+commands use braces instead.
+Spaces, tabs and newlines separate tokens, and a
+.Ql #
+starts a comment that runs to the end of the line.
+.Ss Data
+.Ic send
+and
+.Ic expect
+take one or more pieces of data, which are joined together.
+Each piece is either a list of hex bytes in square brackets, or a text
+string in double quotes:
+.Bd -literal -offset indent
+[48 65 6c 6c 6f] "Hello" [0d 0a]
+.Ed
+.Pp
+Hex bytes are one or two hex digits, in either case.
+Text strings stand for the bytes of their UTF-8 encoding and may contain
+the escape sequences
+.Ql \er
+(carriage return),
+.Ql \en
+(line feed) and
+.Ql \e\e
+(backslash).
+There is no way to put a double quote in a text string; use
+.Ql [22]
+instead.
+.Pp
+In
+.Ic expect
+and
+.Ic try ,
+a hex byte may be followed by a colon and a mask, as in
+.Ql 41:f0 .
+The input byte and the expected byte are both ANDed with the mask before
+they are compared, so
+.Ql 41:f0
+matches any byte from 40 to 4f.
+The default mask is ff, which compares all bits.
+.Ss Input
+Input is read as needed and kept until it is matched.
+An
+.Ic expect
+or
+.Ic try
+always compares against the start of the unmatched input, and a
+successful match consumes only the bytes it matched; anything after them
+is left for the next command.
+.Pp
+While waiting for input, an
+.Ic expect
+or
+.Ic match
+command gives up when its timeout
+.Pq Fl t
+expires, when it has issued its maximum number of reads
+.Pq Fl r ,
+or when the input ends.
+.Ss Commands
+.Bl -tag -width Ds
+.It Ic send Ar data ;
+Send
+.Ar data .
+.It Ic expect Ar data ;
+Wait for input that matches
+.Ar data
+and consume it.
+If the input doesn't match, or doesn't arrive before giving up,
+.Nm
+prints an error showing the expected and received bytes and exits with a
+failure status.
+.It Ic match No { Ic try Ar data No { Ar commands No } ... Oo Ic otherwise No { Ar commands No } Oc }
+Wait until each
+.Ic try
+has either matched the input or can no longer match, then consume the
+input matched by the longest match and execute that
+.Ic try Ns 's
+commands.
+If two matches are the same length, the first wins.
+If nothing matches, execute the
+.Ic otherwise
+commands, or continue with the next command if there is no
+.Ic otherwise .
+.It Ic loop No { Ar commands No }
+Execute
+.Ar commands
+repeatedly until a
+.Ic break .
+.It Ic break ;
+Leave the innermost
+.Ic loop ,
+including from inside a
+.Ic try
+or
+.Ic otherwise .
+Outside of a loop, end the script successfully.
+.It Ic exit success ; | Ic exit failure ;
+Exit immediately with a success or failure status.
+.It Ic print Ar string ... ;
+Print the text strings on standard output, joined together.
+.It Ic println Ar string ... ;
+Like
+.Ic print ,
+followed by a newline.
+.It Ic eprint Ar string ... ;
+Like
+.Ic print ,
+but on standard error.
+.It Ic eprintln Ar string ... ;
+Like
+.Ic println ,
+but on standard error.
+.It Ic sleep Ar seconds ;
+Pause for
+.Ar seconds ,
+which may be a whole number such as
+.Ql 2
+or include a fraction such as
+.Ql 0.5 .
+It must not be negative.
+.El
 .Sh EXIT STATUS
-.Ex -std expectb
-.\"
-.\"On operating systems based on the Linux kernel, expectb returns 0 on a
-.\"successful exit, 1 otherwise. This may be different on other operating systems.
-.\".\"
-.\".\".Sh RETURN VALUE
-.\".\"
-.\".\".Sh ENVIRONMENT
-.\".\"
-.\".\".Sh BUGS
-.\".\"
+.Nm
+exits with 0 if the script ran to completion, ended with
+.Ic break
+outside a loop, or executed
+.Ic exit success .
+It exits with 1 on a syntax error, a failed
+.Ic expect ,
+an I/O error, or
+.Ic exit failure .
+Errors are reported on standard error.
+.Sh EXAMPLES
+Send a line over UDP and check the reply, which should be the same line
+in upper case:
+.Bd -literal -offset indent
+send "hello\er\en";
+expect "HELLO\er\en";
+.Ed
+.Pp
+Run it with:
+.Bd -literal -offset indent
+expectb hello.expectb socket:inet,dgram,udp 127.0.0.1:9999
+.Ed
+.Pp
+Accept one TCP connection on port 8080, then answer each request until
+one starts with
+.Dq QUIT :
+.Bd -literal -offset indent
+loop {
+    match {
+        try "PING" {
+            send "PONG\er\en";
+        }
+        try "QUIT" {
+            break;
+        }
+        otherwise {
+            println "unexpected request";
+            exit failure;
+        }
+    }
+    expect "\er\en";
+}
+.Ed
+.Bd -literal -offset indent
+expectb server.expectb socket:inet,stream,tcp,passive 0.0.0.0:8080
+.Ed
+.Pp
+Expect two bytes, the first with its top bit set and the second anywhere
+from a0 to af:
+.Bd -literal -offset indent
+expect [80:80 a0:f0];
+.Ed
+.Pp
+The
+.Pa examples
+directory of the source tree has scripts that run complete examples
+against a local responder.
+.Sh SEE ALSO
+.Xr expect 1 ,
+.Xr nc 1 ,
+.Xr getprotoent 3 ,
+.Xr libexpectb 3 ,
+.Xr protocols 5
+.Sh HISTORY
+.Nm
+is based on concepts from the
+.Xr expect 1
+command.
+.Sh AUTHORS
+.An David VomLehn
 .Sh FUTURE ENHANCEMENTS
 .Bl -bullet
 .It
@@ -229,8 +385,8 @@ of the given type computed between the two <byte-positions>s.
 .It
 Egrep-like matching
 .br
-<ExpectExpr> gets an egrep-like syntax. \\(...\\ may look more like
-<marker-variable>(..) where <marker-variable> is then used instead of \1, \2,
+<ExpectExpr> gets an egrep-like syntax. \e(...\e) may look more like
+<marker-variable>(..) where <marker-variable> is then used instead of \e1, \e2,
 etc. A length or a range of lengths is required which matching a variable
 number of bytes, such as x{2,3} in egrep. This is acceptable because protocols
 have to specify maximum sizes anyway.
@@ -240,17 +396,3 @@ Support of if <expect-expr> { <cmds> } [ else { cmds } ]
 It might be desirable to support this as for simple matches it is shorter
 than using match.
 .El
-
-.\".Sh FILES
-.\"/etc/protocols
-.\".\"
-.\".Sh AUTHOR
-.\".An David VomLehn
-.\".\"
-.\".\".Sh REPORTING BUGS
-.\".\"
-.\".Sh HISTORY
-.\"Expectb is based on concepts from the expect(1) command.
-.\".\"
-.\".Sh COPYRIGHT
-.\"GPLv2

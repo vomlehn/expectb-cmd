@@ -10,10 +10,11 @@ use crate::parsing_error::ParsingError;
 
 //use lalrpop_util::{ErrorRecovery};
 use lalrpop_util::ParseError;
-use libexpectb::cmd::{Break, Cmd, Cmds, Exit, ExitStatus, Expect,
+use libexpectb::cmd::{Break, Cmd, Cmds, Eprint, Eprintln, Exit, ExitStatus, Expect,
     Loop, Match, Print, Println, Send, Sleep, Try};
 use libexpectb::expect::{ExpectByte, ExpectExpr, ExpectLiteral};
 use libexpectb::send::{SendByte, SendExpr, SendLiteral};
+use std::time::Duration;
 
 
 #[LALR]
@@ -165,6 +166,8 @@ Commands: Result<Cmds, ParsingError> = {
 
 Command: Result<Box<dyn Cmd>, ParsingError> = {
     <BreakCmd>,
+    <EprintCmd>,
+    <EprintlnCmd>,
     <ExitCmd>,
     <ExpectCmd>,
     <LoopCmd>,
@@ -325,6 +328,16 @@ PrintlnCmd: Result<Box<dyn Cmd>, ParsingError> = {
         Ok(Box::new(Println::new(strings.to_string())))
 }
 
+EprintCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Eprint <strings:TextStrings> Semicolon=>
+        Ok(Box::new(Eprint::new(strings.to_string())))
+}
+
+EprintlnCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Eprintln <strings:TextStrings> Semicolon=>
+        Ok(Box::new(Eprintln::new(strings.to_string())))
+}
+
 SendCmd: Result<Box<dyn Cmd>, ParsingError> = {
     Send <expr:SendExpr> Semicolon=>Ok(Box::new(Send::new(expr)))
 }
@@ -390,17 +403,19 @@ TextStrings: String = {
 }
 
 SleepCmd: Result<Box<dyn Cmd>, ParsingError> = {
-    Sleep <duration:Float> Semicolon=> {
-        match duration {
-            Tok::Float(dur)=>{
-                match dur.parse::<f64>() {
-                    Err(e)=>
-                        panic!("Internal error: float conversion failed: {}",
-                        e),
-                Ok(duration_f64)=>Ok(Box::new(Sleep::new(duration_f64))),
-                }
-            },
+    Sleep <loc:@L> <duration:Float> Semicolon=>? {
+        let dur = match duration {
+            Tok::Float(dur)=>dur,
             _=>panic!("SleepCmd: failed to get Float"),
+        };
+
+        // Reject times Duration can't hold, like negative numbers
+        match dur.parse::<f64>().ok()
+            .filter(|seconds| Duration::try_from_secs_f64(*seconds).is_ok()) {
+            Some(seconds)=>Ok(Ok(Box::new(Sleep::new(seconds)))),
+            None=>Err(ParseError::User {
+                error: LexicalError::InvalidSleepTime(dur, loc),
+            }),
         }
     }
 }
@@ -412,6 +427,8 @@ extern {
     enum Tok<'input> {
         Break=>Tok::Break(_),
         Colon=>Tok::Colon(_),
+        Eprint=>Tok::Eprint(_),
+        Eprintln=>Tok::Eprintln(_),
         Exit=>Tok::Exit(_),
         ExitFailure=>Tok::ExitFailure(_),
         ExitSuccess=>Tok::ExitSuccess(_),

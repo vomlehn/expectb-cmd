@@ -32,6 +32,8 @@ pub enum Tok<'input> {
     Break(&'input str),
     Colon(&'input str),
     Comment(&'input str),
+    Eprint(&'input str),
+    Eprintln(&'input str),
     Exit(&'input str),
     ExitFailure(&'input str),
     ExitSuccess(&'input str),
@@ -108,6 +110,8 @@ impl<'input> fmt::Display for Tok<'input> {
             Tok::Break(token) |
             Tok::Colon(token) |
             Tok::Comment(token) |
+            Tok::Eprint(token) |
+            Tok::Eprintln(token) |
             Tok::Exit(token) |
             Tok::ExitFailure(token) |
             Tok::ExitSuccess(token) |
@@ -154,6 +158,8 @@ pub enum LexicalError<'input> {
     InvalidByte(&'input str, TokLoc<'input>),
     #[error("{1}Invalid escape sequence in \"{0}\", must be \\r, \\n or \\\\")]
     InvalidEscape(&'input str, TokLoc<'input>),
+    #[error("{1}Invalid sleep time \"{0}\", must be a number of seconds that is not negative")]
+    InvalidSleepTime(&'input str, TokLoc<'input>),
 }
             
 /* FIXME: remove this
@@ -447,7 +453,10 @@ impl<'input> Lexer<'input> {
                     self.discard_char();
                     return self.number_exponent();
                 }
-                Some(_)=>return self.invalid(),
+                Some(_)=>{
+                    let number = Tok::Float(self.token());
+                    return LexerItem {res: Ok((number, self.tok_loc()))};
+                },
             }
         }
     }
@@ -554,6 +563,8 @@ impl<'input> Lexer<'input> {
 
         let tok = match cmd {
             "break"=>Tok::Break(self.token()),
+            "eprint"=>Tok::Eprint(self.token()),
+            "eprintln"=>Tok::Eprintln(self.token()),
             "exit"=>Tok::Exit(self.token()),
             "expect"=>Tok::Expect(self.token()),
             "failure"=>Tok::ExitFailure(self.token()),
@@ -669,17 +680,6 @@ impl<'input> Lexer<'input> {
                 },
                 Some(_)=>self.discard_char(),
             }
-        }
-
-        // FIXME: this block of code is for debugging and hence
-        // should be removed
-        match result.res {
-            Err(e) => match e {
-                LexicalError::InvalidInput(f1, f2) =>
-                    libexpectb::debug!("{}: Invalid token \"{}\"", f1, f2),
-                x => panic!("Unexpect error {}", x),
-            },
-            Ok(o) => panic!("Shouldn't ever be Ok({:?})", o),
         }
 
         result

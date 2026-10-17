@@ -9,6 +9,7 @@ use crate::parser_error::ParserError;
 use crate::parsing_error::ParsingError;
 
 //use lalrpop_util::{ErrorRecovery};
+use lalrpop_util::ParseError;
 use libexpectb::cmd::{Break, Cmd, Cmds, Exit, ExitStatus, Expect,
     Loop, Match, Print, Println, Send, Sleep, Try};
 use libexpectb::expect::{ExpectByte, ExpectExpr, ExpectLiteral};
@@ -116,16 +117,16 @@ use libexpectb::send::{SendByte, SendExpr, SendLiteral};
 
 grammar<'input>;
 
-pub Program: &'input Result<Cmds, ParserError> = {
+//pub Program: &'input Result<Cmds, ParserError> = {
+pub Program: Result<Cmds, ParserError> = {
     <cmds:Commands> => {
-println!("Parsed {} commands", cmds.clone().unwrap().len());
-        match cmds {
-            Err(e)=>println!("Parse failed {}", e),
-            Ok(_)=>println!("Parse succeeded"),
+        match &cmds {
+            Err(e)=>libexpectb::debug!("Parse failed {}", e),
+            Ok(cmds)=>libexpectb::debug!("Parsed {} commands", cmds.len()),
         };
         match cmds {
-            Err(_e)=>&Err(ParserError::ParseFailed),
-            Ok(cmds)=>&Ok(cmds),
+            Err(_e)=>Err(ParserError::ParseFailed),
+            Ok(cmds)=>Ok(cmds),
         }
     }
 }
@@ -145,7 +146,7 @@ Commands: Result<Cmds, ParsingError> = {
             match boxed_cmd {
                 Err(e) => {
                     if let ParsingError::RecoveryNeeded = e {
-                        println!("Giving up after one failure");
+                        libexpectb::debug!("Giving up after one failure");
                         return Err(e);
                     }
                     failed = true;
@@ -170,7 +171,7 @@ Command: Result<Box<dyn Cmd>, ParsingError> = {
     <MatchCmd>,
     <PrintCmd>,
     <PrintlnCmd>,
-//    <SendCmd>,
+    <SendCmd>,
     <SleepCmd>,
 }
 
@@ -209,40 +210,41 @@ ExpectExpr: Result<ExpectExpr, ParsingError> = {
 }
 
 ExpectLiteral: ExpectLiteral = {
-    HexStringStart <expect_byte:ExpectByte> Quote=>{
+    HexStringStart <expect_bytes:ExpectByte*> RBracket=>{
         let mut literal = ExpectLiteral::new();
 
-        literal.push(expect_byte);
+        for expect_byte in expect_bytes {
+            literal.push(expect_byte);
+        }
 
         literal
     },
-//
-//    <text_string:TextString>=>{
-//        let mut literal = ExpectLiteral::new();
-//
-//        if let Tok::TextString(SimpleToken {
-//                info: LexerTokenInfo {lineno, col, string}
-//            }) = text_string {
-//            literal.append_str(&string);
-//        }
-//        literal
-//    }
+
+    <loc:@L> <text_string:TextString>=>? {
+        let bytes = text_string.text_string_bytes(loc)
+            .map_err(|error| ParseError::User { error })?;
+        let mut literal = ExpectLiteral::new();
+        literal.append_bytes(&bytes);
+        Ok(literal)
+    }
 }
 
+// A byte to match, optionally followed by a colon and a mask. Input bytes are
+// ANDed with the mask before being compared, so the default mask of ff
+// compares all bits.
 ExpectByte: ExpectByte = {
-    <_expect_byte:Integer>=>{
-/*
-
-        if let Tok::Integer(IntegerToken {
-            info: _, // LexerTokenInfo {_lineno, _col, _string},
-            value: value,
-            }) = expect_byte {
-            return ExpectByte::new(value as u8, 0);
-        }
-*/
-        // FIXME: clean up
-        panic!("Not an IntegerToken");
-    }
+    <loc:@L> <byte:HexByte>=>? {
+        let byte = byte.hex_byte_value(loc)
+            .map_err(|error| ParseError::User { error })?;
+        Ok(ExpectByte::new(byte, 0xff))
+    },
+    <loc:@L> <byte:HexByte> Colon <mask_loc:@L> <mask:HexByte>=>? {
+        let byte = byte.hex_byte_value(loc)
+            .map_err(|error| ParseError::User { error })?;
+        let mask = mask.hex_byte_value(mask_loc)
+            .map_err(|error| ParseError::User { error })?;
+        Ok(ExpectByte::new(byte, mask))
+    },
 }
 
 LoopCmd: Result<Box<dyn Cmd>, ParsingError> = {
@@ -323,19 +325,16 @@ PrintlnCmd: Result<Box<dyn Cmd>, ParsingError> = {
         Ok(Box::new(Println::new(strings.to_string())))
 }
 
-SendCmd: Result<Box<Send>, ParsingError> = {
-    Send <expr:SendExpr> Semicolon=>{
-println!("SendCmd: returning Box::new(Send::new...)");
-        Ok(Box::new(Send::new(expr)))
-    }
+SendCmd: Result<Box<dyn Cmd>, ParsingError> = {
+    Send <expr:SendExpr> Semicolon=>Ok(Box::new(Send::new(expr)))
 }
 
 SendExpr: SendExpr = {
-    HexStringStart <send_literals: SendLiteral*> Quote=>{
+    <send_literals:SendLiteral+>=>{
         let mut s = SendExpr::new();
 
         for mut literal in send_literals {
-                s.append(&mut literal);
+            s.append(&mut literal);
         }
 
         s
@@ -343,61 +342,51 @@ SendExpr: SendExpr = {
 }
 
 SendLiteral: SendLiteral = {
-    HexStringStart <send_byte:SendByte> Quote=>{
+    HexStringStart <send_bytes:SendByte*> RBracket=>{
         let mut literal = SendLiteral::new();
 
-        literal.push(send_byte);
+        for send_byte in send_bytes {
+            literal.push(send_byte);
+        }
 
         literal
     },
 
-//    <text_string:TextString>=>{
-//eprintln!("SendString::TextString recognized test string");
-//        let mut literal = SendLiteral::new();
-//
-//        if let Tok::TextString(SimpleToken {
-//                info: LexerTokenInfo {lineno, col, string}
-//            }) = text_string {
-//            literal.append_str(&string);
-//        }
-//        literal
-//    }
-}
-
-SendByte: SendByte = {
-    <_send_byte:Integer>=>{
-/*
-        if let Tok::Integer(IntegerToken {
-            info: _, // LexerTokenInfo {_lineno, _col, _string},
-            value: value,
-            }) = send_byte {
-            return SendByte::new(value as u8);
+    <loc:@L> <text_string:TextString>=>? {
+        let bytes = text_string.text_string_bytes(loc)
+            .map_err(|error| ParseError::User { error })?;
+        let mut literal = SendLiteral::new();
+        for byte in bytes {
+            literal.push(SendByte::new(byte));
         }
-*/
-        // FIXME: clean up
-        panic!("Not an IntegerToken");
+        Ok(literal)
     }
 }
 
-TextStrings: String = {
-    <strings:TextString+>=>{
-	    let mut s = String::new();
-        s.push('X');
-	
-		for _string in strings {
-/*
-		    if let Tok::TextString(SimpleToken {
-			    info: LexerTokenInfo {lineno, col, string},
-                }) = string {
-                s += string;
-		    } else {
-                panic!("TextStrings: failed to get TextString");
-		    }
-*/
-		}
+SendByte: SendByte = {
+    <loc:@L> <byte:HexByte>=>? {
+        let byte = byte.hex_byte_value(loc)
+            .map_err(|error| ParseError::User { error })?;
+        Ok(SendByte::new(byte))
+    }
+}
 
-		s   
-	    }
+// One or more text strings, concatenated, with escape sequences replaced
+TextStrings: String = {
+    <text_strings:(@L TextString)+>=>? {
+        let mut bytes = Vec::<u8>::new();
+
+        for (loc, text_string) in text_strings {
+            let mut string_bytes = text_string.text_string_bytes(loc)
+                .map_err(|error| ParseError::User { error })?;
+            bytes.append(&mut string_bytes);
+        }
+
+        // The input is UTF-8 and escapes only add ASCII characters, so this
+        // can't fail
+        Ok(String::from_utf8(bytes)
+            .expect("internal error: text strings are not UTF-8"))
+    }
 }
 
 SleepCmd: Result<Box<dyn Cmd>, ParsingError> = {
@@ -428,6 +417,7 @@ extern {
         ExitSuccess=>Tok::ExitSuccess(_),
         Expect=>Tok::Expect(_),
         Integer=>Tok::Integer(_),
+        HexByte=>Tok::HexByte(_),
         HexStringStart=>Tok::HexStringStart(_),
         Id=>Tok::Id(_),
         LBrace=>Tok::LBrace(_),
@@ -437,7 +427,7 @@ extern {
         Otherwise=>Tok::Otherwise(_),
         Print=>Tok::Print(_),
         Println=>Tok::Println(_),
-        Quote=>Tok::Quote(_),
+        RBracket=>Tok::RBracket(_),
         RBrace=>Tok::RBrace(_),
         Semicolon=>Tok::Semicolon(_),
         Send=>Tok::Send(_),

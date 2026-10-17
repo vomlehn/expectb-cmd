@@ -7,14 +7,17 @@ use lalrpop_util::{ErrorRecovery, ParseError};
 use libc::{EXIT_FAILURE, EXIT_SUCCESS};
 use std::{env, process};
 use std::fs::read_to_string;
+use std::time::Duration;
 use std::io;
 use thiserror::Error;
 
 use crate::lexer::{LexicalError, Tok, TokLoc};
 use libexpectb::{Expectb, ExpectbExecutorError};
+use libexpectb::debug::set_debug;
+use nix::sys::time::TimeSpec;
 use libexpectb::io::Io;
 use libexpectb::socket::Socket;
-use libexpectb::cmd::{Cmds, Println};
+use libexpectb::cmd::Cmds;
 
 #[macro_use] extern crate lalrpop_util;
 
@@ -39,15 +42,25 @@ pub enum ExpectbAppError {
     // FIXME: this probably shouldn't have Lexer things like Tok, LexicalError, etc
     // LALRPOP detected a parsing error
     #[error("Parse error: {0}")]
-    ParseError(#[from] ParseError<TokLoc<'static>, Tok<'static>, LexicalError<'static>>),
+    ParseError(String),
 
     // Parser detected an error not detected by LALRPOP
     #[error("ParserError: {0}")]
     ParserError(#[from] parser_error::ParserError),
 
-    #[error("Execution failed")]
+    #[error("Execution failed: {0}")]
     ExecutionFailed(ExpectbExecutorError),
+
+    #[error("Invalid --max-retries value \"{0}\", must be an integer or \"none\"")]
+    InvalidMaxRetries(String),
+
+    #[error("Invalid --timeout value \"{0}\", must be a positive number of seconds or \"none\"")]
+    InvalidTimeout(String),
 }
+
+// Defaults for command line options
+const DEFAULT_MAX_RETRIES: u32 = 3;
+const DEFAULT_TIMEOUT: f64 = 1.0;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -81,7 +94,7 @@ fn parse_and_execute<'input>(app: ArgMatches, input: &'input str)->
         Err(e)=>return Err(e),
         Ok(expectb)=>expectb,
     };
-println!("is_present(NOEXECUTE) {}", app.is_present("NOEXECUTE"));
+libexpectb::debug!("is_present(NOEXECUTE) {}", app.is_present("NOEXECUTE"));
 
     match app.is_present("NOEXECUTE") {
         true=>Ok(()),
@@ -90,7 +103,6 @@ println!("is_present(NOEXECUTE) {}", app.is_present("NOEXECUTE"));
 }
 
 fn parse_cmdline(args: &[&str])->ArgMatches {
-println!("Parsing{:?}", args);
     let app = App::new("expectb")
         .version("0.1.0")
         .author("David M. VomLehn")
@@ -101,6 +113,11 @@ println!("Parsing{:?}", args);
              .takes_value(false)
              .short('h')
              .long("help"))
+        .arg(Arg::with_name("DEBUG")
+             .help("Print debugging information on stderr")
+             .takes_value(false)
+             .short('d')
+             .long("debug"))
         .arg(Arg::with_name("NOEXECUTE")
              .help("Parse command file for errors but don't execute it")
              .value_name("no-execute")
@@ -145,6 +162,8 @@ println!("Parsing{:?}", args);
              .multiple(true)
              .value_name("io-args"))
         .get_matches_from(args);
+    set_debug(app.is_present("DEBUG"));
+    libexpectb::debug!("Parsing {:?}", args);
     app
 }
 
@@ -152,37 +171,20 @@ fn make_expectb<'input>(app: &ArgMatches, input: &'input str)->
     Result<Expectb, ExpectbAppError> {
     let max_buffer: Option<usize> = if !app.is_present("MAXBUFFER") { None }
         else { Some(app.value_of("MAXBUFFER").unwrap().parse().unwrap()) };
-    // FIXME: finish this
-    let max_retries = Some(3);
-/*
-    let timeout: Option<TimeSpec> = if !app.is_present("TIMEOUT") { None }
-        else {
-            let timeout_str = app.value_of("TIMEOUT").unwrap();
-            let timeout: f64 = timeout_str.parse().unwrap();
-            if timeout < 0.0 {
-                return Err(Error::NegativeTimeout(timeout_str));
-            }
-            if timeout > i64::MAX as f64 {
-                return Err(Error::TimeoutTooBig(timeout_str));
-            }
-            let ns = (timeout * 1_000_000_000f64) as i64;
-            Some(TimeSpec::nanoseconds(ns))
-        };
-*/
-    // FIXME: finish this
-    let timeout = None;
+    let max_retries = parse_max_retries(app.value_of("MAXRETRIES"))?;
+    let timeout = parse_timeout(app.value_of("TIMEOUT"))?;
     // FIXME: finish this
     let verbose = 0;
 
     let args: Vec::<&str>;
 
     if !app.is_present("IOARGS") {
-        println!("No IOARGS");
+        libexpectb::debug!("No IOARGS");
         args = Vec::<&str>::new();
     } else {
         assert_ne!(app.occurrences_of("IOARGS"), 0);
         args = app.values_of("IOARGS").unwrap().collect();
-        println!("IOARGS are {:?}", args);
+        libexpectb::debug!("IOARGS are {:?}", args);
     }
 
     let io_info = app.value_of("IO").unwrap();
@@ -194,30 +196,58 @@ fn make_expectb<'input>(app: &ArgMatches, input: &'input str)->
         cmds))
 }
 
+// Parse the --max-retries value: an integer or "none" for no limit. The
+// default is 3.
+fn parse_max_retries(value: Option<&str>)->Result<Option<u32>, ExpectbAppError> {
+    match value {
+        None=>Ok(Some(DEFAULT_MAX_RETRIES)),
+        Some("none")=>Ok(None),
+        Some(value)=>match value.parse::<u32>() {
+            Ok(max_retries)=>Ok(Some(max_retries)),
+            Err(_)=>Err(ExpectbAppError::InvalidMaxRetries(value.to_string())),
+        },
+    }
+}
+
+// Parse the --timeout value: a positive number of seconds or "none" to wait
+// forever. The default is 1.0.
+fn parse_timeout(value: Option<&str>)->Result<Option<TimeSpec>, ExpectbAppError> {
+    let seconds = match value {
+        None=>DEFAULT_TIMEOUT,
+        Some("none")=>return Ok(None),
+        Some(value)=>match value.parse::<f64>() {
+            Ok(seconds)=>seconds,
+            Err(_)=>return Err(ExpectbAppError::InvalidTimeout(value.to_string())),
+        },
+    };
+
+    match Duration::try_from_secs_f64(seconds) {
+        Ok(duration) if !duration.is_zero()=>Ok(Some(TimeSpec::from(duration))),
+        _=>Err(ExpectbAppError::InvalidTimeout(value.unwrap_or("").to_string())),
+    }
+}
+
 //pub fn compile<'err, 'input, L, T, E>(input: &str)->
 //    Result<Cmds, ExpectbAppError<L, T, E>> {
 pub fn compile<'err, 'inp>(input: &'inp str)->
     Result<Cmds, ExpectbAppError> {
     type ErrorRecoveryType<'a> = Vec::<ErrorRecovery<usize, Tok<'a>,
         &'static str>>;
-println!("compile: Input is {}", input);
+libexpectb::debug!("compile: Input is {}", input);
     let lexer = Lexer::new(&input);
 
     let parser = parser::ProgramParser::new();
-eprintln!("compile: Lexer {:?}", lexer);
+libexpectb::debug!("compile: Lexer {:?}", lexer);
     let p = parser.parse(lexer);
-eprintln!("compile: back from parse");
+libexpectb::debug!("compile: back from parse");
 
     match p {
-        Err(e) => Err(ExpectbAppError::ParseError(e)),
+        Err(e) => Err(ExpectbAppError::ParseError(e.to_string())),
         //Err(_) => Err(ExpectbAppError::DummyError),
-        Ok(_o) => Ok(Cmds::new()),
-/*
         Ok(o) => match o {
             Err(e) => Err(ExpectbAppError::ParserError(e)),
             Ok(o) => Ok(o),
         }
-*/
     }
 //    return Err(ExpectbAppError::DummyError)
 /*
@@ -235,7 +265,7 @@ eprintln!("compile: back from parse");
 // FIXME: remove this
 //pub fn dummy<'input>(lexer: &'input Lexer) {
 pub fn dummy<'input>(lexer: Lexer) {
-    println!("dummy: lexer {:?}", lexer);
+    libexpectb::debug!("dummy: lexer {:?}", lexer);
 }
 
 // This parses off the I/O type and an associated specifiers
@@ -255,7 +285,7 @@ pub fn dummy<'input>(lexer: Lexer) {
 //              Naturally, commas are excluded from attributes
 //              but all other characters are allowed.
 fn make_io(io_info: &str, args: Vec::<&str>)->Box<dyn Io> {
-println!("make_io: io_info {}", io_info);
+libexpectb::debug!("make_io: io_info {}", io_info);
 
     let (io_type, io_attrs) = match io_info.find(':') {
         None=>{
@@ -271,7 +301,7 @@ println!("make_io: io_info {}", io_info);
             (&io_info[..pos], trimmed_attrs)
         },
     };
-    println!("io_type {} args {:?}", io_type, args);
+    libexpectb::debug!("io_type {} args {:?}", io_type, args);
 
     let io_res = match io_type {
         "socket"=>Socket::new(&io_attrs, &args),
@@ -288,9 +318,6 @@ println!("make_io: io_info {}", io_info);
 
 fn run<'input>(mut expectb: Expectb)->
     Result<(), ExpectbAppError> {
-    println!("Hello, world!");
-
-    expectb.push(Box::new(Println::new("Hi there".to_string())));
     match expectb.execute() {
         Err(e)=>Err(ExpectbAppError::ExecutionFailed(e)),
         Ok(_)=>Ok(()),
@@ -811,7 +838,7 @@ println!("Accepting connection");
 
     #[test]
     fn test_send_hex_string() {
-        let input = "send x\"48 69 20 68 65 78 a\";\n".to_owned();
+        let input = "send [48 69 20 68 65 78 a];\n".to_owned();
         let lexer = Lexer::new(input.as_str());
 //        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>,
 //            &'static str>>::new();
@@ -839,7 +866,7 @@ println!("Accepting connection");
 
     #[test]
     fn test_expect_hex_string() {
-        let input = "expect x\"48 69 20 68 65 78 a\";\n"
+        let input = "expect [48 69 20 68 65 78 a];\n"
             .to_owned();
         let lexer = Lexer::new(input.as_str());
 //        let mut errors = Vec::<ErrorRecovery<usize, Tok<'_>,
@@ -884,4 +911,287 @@ println!("Accepting connection");
         })
     }
 */
+
+    use super::{compile, ExpectbAppError};
+
+    // Compile input and return the commands as a string
+    fn compile_to_string(input: &str)->String {
+        match compile(input) {
+            Err(e)=>panic!("compile of {:?} failed: {}", input, e),
+            Ok(cmds)=>cmds.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_compile_send() {
+        assert_eq!(compile_to_string("send [48 69];"), "send [72, 105]");
+    }
+
+    #[test]
+    fn test_compile_send_multiple_literals() {
+        assert_eq!(compile_to_string("send [01] [2 ff];"), "send [1, 2, 255]");
+    }
+
+    #[test]
+    fn test_compile_send_empty() {
+        assert_eq!(compile_to_string("send [];"), "send []");
+    }
+
+    #[test]
+    fn test_compile_send_text() {
+        assert_eq!(compile_to_string("send \"Hi\" [0a];"),
+            "send [72, 105, 10]");
+    }
+
+    #[test]
+    fn test_compile_send_escapes() {
+        // In the script, the string is "a\r\n\\b"
+        assert_eq!(compile_to_string("send \"a\\r\\n\\\\b\";"),
+            "send [97, 13, 10, 92, 98]");
+    }
+
+    #[test]
+    fn test_compile_invalid_escape() {
+        match compile("send [01] \"ab\\t\";") {
+            Ok(cmds)=>panic!("expected an error, got {}", cmds),
+            Err(ExpectbAppError::ParseError(msg))=>{
+                println!("error: {}", msg);
+                assert!(msg.contains("Line 1: column 12: "));
+                assert!(msg.contains("Invalid escape sequence"));
+            },
+            Err(e)=>panic!("unexpected error {}", e),
+        }
+    }
+
+    #[test]
+    fn test_execute_expect_escapes() {
+        let r = run("expect \"OK\\r\\n\";", vec![Some(b"OK\r\n")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+    }
+
+    #[test]
+    fn test_compile_print_strings() {
+        assert_eq!(compile_to_string("print \"one\" \" two\";"),
+            "print one two");
+        assert_eq!(compile_to_string("println \"a\\r\\nb\";"),
+            "println a\r\nb");
+    }
+
+    #[test]
+    fn test_parse_max_retries() {
+        use super::parse_max_retries;
+        assert_eq!(parse_max_retries(None).unwrap(), Some(3));
+        assert_eq!(parse_max_retries(Some("7")).unwrap(), Some(7));
+        assert_eq!(parse_max_retries(Some("none")).unwrap(), None);
+        assert!(matches!(parse_max_retries(Some("-1")),
+            Err(ExpectbAppError::InvalidMaxRetries(_))));
+        assert!(matches!(parse_max_retries(Some("x")),
+            Err(ExpectbAppError::InvalidMaxRetries(_))));
+    }
+
+    #[test]
+    fn test_parse_timeout() {
+        use super::parse_timeout;
+        assert_eq!(Duration::from(parse_timeout(None).unwrap().unwrap()),
+            Duration::from_secs(1));
+        assert_eq!(Duration::from(parse_timeout(Some("2.5")).unwrap().unwrap()),
+            Duration::from_millis(2500));
+        assert!(parse_timeout(Some("none")).unwrap().is_none());
+        for bad in ["0", "-1", "abc", "nan", "inf"] {
+            assert!(matches!(parse_timeout(Some(bad)),
+                Err(ExpectbAppError::InvalidTimeout(_))), "{}", bad);
+        }
+    }
+
+    #[test]
+    fn test_compile_expect_text() {
+        assert_eq!(compile_to_string("expect \"A\" [42];"),
+            "expect [A:255, B:255]");
+    }
+
+    #[test]
+    fn test_compile_expect_masks() {
+        // ExpectExpr displays bytes as chars, followed by the mask in decimal
+        assert_eq!(compile_to_string("expect [41:F0 0a];"),
+            "expect [A:240, \n:255]");
+    }
+
+    #[test]
+    fn test_compile_match_try() {
+        let cmds = compile("match { try [a:f] { break; } }").unwrap();
+        assert_eq!(cmds.len(), 1);
+    }
+
+    use libexpectb::{Expectb, ExpectbExecutorError};
+    use libexpectb::io::{Input, Io, Output};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    // I/O object that returns scripted input and records output. Each read
+    // returns the next chunk of input, with None meaning the read timed out.
+    struct MockIo {
+        input:  VecDeque<Option<Vec<u8>>>,
+        output: Rc<RefCell<Vec<u8>>>,
+        reads:  Rc<RefCell<usize>>,
+    }
+
+    impl Input for MockIo {
+        fn pin(&self) {}
+        fn unpin(&self) {}
+        fn read(&mut self, buf: &mut [u8], _timeout: Option<Duration>)->
+            Result<Option<usize>, ExpectbExecutorError> {
+            *self.reads.borrow_mut() += 1;
+            match self.input.pop_front() {
+                None=>Ok(Some(0)),              // End of input
+                Some(None)=>Ok(None),           // Timeout
+                Some(Some(chunk))=>{
+                    buf[..chunk.len()].copy_from_slice(&chunk);
+                    Ok(Some(chunk.len()))
+                },
+            }
+        }
+    }
+
+    impl Output for MockIo {
+        fn write(&mut self, buf: &[u8])->
+            Result<usize, ExpectbExecutorError> {
+            self.output.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+    }
+
+    impl Io for MockIo {}
+
+    struct RunResult {
+        result: Result<(), ExpectbExecutorError>,
+        output: Vec<u8>,
+        reads:  usize,
+    }
+
+    // Compile and execute a script with the given input chunks
+    fn run(script: &str, input: Vec<Option<&[u8]>>)->RunResult {
+        let output = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let reads = Rc::new(RefCell::new(0));
+        let io = MockIo {
+            input:  input.into_iter().map(|c| c.map(|c| c.to_vec())).collect(),
+            output: output.clone(),
+            reads:  reads.clone(),
+        };
+        let cmds = compile(script).unwrap();
+        let mut expectb = Expectb::new(None, Some(3), None, 0, Box::new(io),
+            cmds);
+        let result = expectb.execute();
+        let output = output.borrow().clone();
+        let reads = *reads.borrow();
+        RunResult { result, output, reads }
+    }
+
+    #[test]
+    fn test_execute_expect_split_input() {
+        let r = run("expect [48 69];", vec![Some(b"H"), Some(b"i")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.reads, 2);
+    }
+
+    #[test]
+    fn test_execute_expect_leftover_input() {
+        // One read supplies the data for both expects
+        let r = run("expect [01]; expect [02]; send [aa];",
+            vec![Some(&[1, 2])]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.reads, 1);
+        assert_eq!(r.output, vec![0xaa]);
+    }
+
+    #[test]
+    fn test_execute_expect_mask() {
+        let r = run("expect [41:f0] \"B\";", vec![Some(&[0x4f, 0x42])]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+    }
+
+    #[test]
+    fn test_execute_expect_mismatch() {
+        let r = run("expect [48 69]; send [aa];", vec![Some(b"Hx")]);
+        match r.result {
+            Err(ExpectbExecutorError::ExpectMismatch(expected, received))=>{
+                assert_eq!(expected, "[48 69]");
+                assert_eq!(received, b"Hx".to_vec());
+            },
+            other=>panic!("expected a mismatch, got {:?}", other),
+        }
+        assert!(r.output.is_empty());
+    }
+
+    #[test]
+    fn test_execute_expect_timeout() {
+        let r = run("expect [48 69];", vec![Some(b"H"), None]);
+        match r.result {
+            Err(ExpectbExecutorError::ExpectTimeout(expected, received))=>{
+                assert_eq!(expected, "[48 69]");
+                assert_eq!(received, b"H".to_vec());
+            },
+            other=>panic!("expected a timeout, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_execute_expect_max_retries() {
+        // Each read returns one byte, and only 3 reads are allowed
+        let r = run("expect [01 02 03 04];",
+            vec![Some(&[1]), Some(&[2]), Some(&[3]), Some(&[4])]);
+        assert!(matches!(r.result,
+            Err(ExpectbExecutorError::ExpectTimeout(_, _))), "{:?}", r.result);
+        assert_eq!(r.reads, 3);
+    }
+
+    #[test]
+    fn test_execute_match_longest() {
+        let script = "match { try [01] { send [aa]; } \
+            try [01 02] { send [bb]; } }";
+        let r = run(script, vec![Some(&[1]), Some(&[2])]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xbb]);
+    }
+
+    #[test]
+    fn test_execute_match_shorter_on_timeout() {
+        let script = "match { try [01] { send [aa]; } \
+            try [01 02] { send [bb]; } }";
+        let r = run(script, vec![Some(&[1]), None]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+    }
+
+    #[test]
+    fn test_execute_match_otherwise() {
+        let script = "match { try [01] { send [aa]; } \
+            otherwise { send [cc]; } }";
+        let r = run(script, vec![Some(&[5])]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xcc]);
+    }
+
+    #[test]
+    fn test_execute_match_consumes_input() {
+        // The match consumes 01, leaving 02 for the expect
+        let script = "match { try [01] { send [aa]; } } expect [02];";
+        let r = run(script, vec![Some(&[1, 2])]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+    }
+
+    #[test]
+    fn test_compile_invalid_byte() {
+        match compile("send [01\n 123];") {
+            Ok(cmds)=>panic!("expected an error, got {}", cmds),
+            Err(ExpectbAppError::ParseError(msg))=>{
+                println!("error: {}", msg);
+                assert!(msg.contains("Line 2: column 2: "));
+                assert!(msg.contains("Invalid byte \"123\""));
+            },
+            Err(e)=>panic!("unexpected error {}", e),
+        }
+    }
 }

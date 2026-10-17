@@ -197,7 +197,7 @@ Enhanced <SendExpr>:
 checksum <checksum-type> [<marker-variable>..<marker-variable>] |
 ^<marker-variable>
 .br
-<SendStr> is like x"00 11 22"/"text data"
+<SendStr> is like [00 11 22]/"text data"
 .br
 Checksum is used in the location where a checksum is to be inserted. The
 checksum type indicates both algorithm and the number of bytes. When
@@ -217,7 +217,7 @@ Enhanced <ExpectExpr>
 checksum <checksum-type> [<marker-variable>..<marker-variable>] |
 ^<marker-variable>
 .br
-<ExpectStr> is like x"33:44 55 66:77"/"text stuff"
+<ExpectStr> is like [33:44 55 66:77]/"text stuff"
 .br
 Checksum computes the checksum from the first <marker-variable> to the
 second <marker-variable>. If the checksum bytes include the checksum

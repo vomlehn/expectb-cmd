@@ -19,7 +19,7 @@ pub type ParserItem<'input> =
     Result<(TokLoc<'input>, Tok<'input>, TokLoc<'input>), LexicalError<'input>>;
 
 impl<'input> From<LexerItem<'input>> for ParserItem<'input> {
-    fn from(lexer_item: LexerItem<'input>) -> ParserItem {
+    fn from(lexer_item: LexerItem<'input>) -> ParserItem<'input> {
         match lexer_item.res {
             Err(e)=>Err(e),
             Ok((tok, tok_loc))=>Ok((tok_loc, tok, tok_loc)),
@@ -36,6 +36,7 @@ pub enum Tok<'input> {
     ExitFailure(&'input str),
     ExitSuccess(&'input str),
     Expect(&'input str),
+    HexByte(&'input str),
     HexStringStart(&'input str),
     Id(&'input str),
     Integer(&'input str),
@@ -46,7 +47,7 @@ pub enum Tok<'input> {
     Otherwise(&'input str),
     Print(&'input str),
     Println(&'input str),
-    Quote(&'input str),
+    RBracket(&'input str),
     RBrace(&'input str),
     Semicolon(&'input str),
     Send(&'input str),
@@ -54,6 +55,51 @@ pub enum Tok<'input> {
     TextString(&'input str),
     Try(&'input str),
     Invalid(LexicalError<'input>),
+}
+
+impl<'input> Tok<'input> {
+    // Return the value of a HexByte token, which must have one or two hex
+    // digits. The location is used for reporting errors.
+    pub fn hex_byte_value(&self, loc: TokLoc<'input>)->
+        Result<u8, LexicalError<'input>> {
+        match self {
+            Tok::HexByte(token) if token.len() <= 2=>
+                u8::from_str_radix(token, 16)
+                    .map_err(|_| LexicalError::InvalidByte(token, loc)),
+            Tok::HexByte(token)=>Err(LexicalError::InvalidByte(token, loc)),
+            _=>panic!("internal error: hex_byte_value() called on {:?}", self),
+        }
+    }
+
+    // Return the bytes of a TextString token, with the escape sequences \r
+    // (carriage return), \n (linefeed) and \\ (backslash) replaced. The
+    // location is used for reporting errors.
+    pub fn text_string_bytes(&self, loc: TokLoc<'input>)->
+        Result<Vec<u8>, LexicalError<'input>> {
+        let token = match self {
+            Tok::TextString(token)=>token,
+            _=>panic!("internal error: text_string_bytes() called on {:?}",
+                self),
+        };
+        let mut bytes = Vec::<u8>::new();
+        let mut chars = token.chars();
+
+        while let Some(c) = chars.next() {
+            let c = match c {
+                '\\'=>match chars.next() {
+                    Some('r')=>'\r',
+                    Some('n')=>'\n',
+                    Some('\\')=>'\\',
+                    _=>return Err(LexicalError::InvalidEscape(token, loc)),
+                },
+                c=>c,
+            };
+            let mut buf = [0u8; 4];
+            bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+
+        Ok(bytes)
+    }
 }
 
 impl<'input> fmt::Display for Tok<'input> {
@@ -66,6 +112,7 @@ impl<'input> fmt::Display for Tok<'input> {
             Tok::ExitFailure(token) |
             Tok::ExitSuccess(token) |
             Tok::Expect(token) |
+            Tok::HexByte(token) |
             Tok::HexStringStart(token) |
             Tok::Id(token) |
             Tok::LBrace(token) |
@@ -75,7 +122,7 @@ impl<'input> fmt::Display for Tok<'input> {
             Tok::Otherwise(token) |
             Tok::Print(token) |
             Tok::Println(token) |
-            Tok::Quote(token) |
+            Tok::RBracket(token) |
             Tok::RBrace(token) |
             Tok::Semicolon(token) |
             Tok::Send(token) |
@@ -103,6 +150,10 @@ pub enum LexicalError<'input> {
     InvalidInput(&'input str, TokLoc<'input>),
     #[error("Invalid keyword: {0}{1}")]
     InvalidKeyword(&'input str, TokLoc<'input>),
+    #[error("{1}Invalid byte \"{0}\", must be one or two hex digits")]
+    InvalidByte(&'input str, TokLoc<'input>),
+    #[error("{1}Invalid escape sequence in \"{0}\", must be \\r, \\n or \\\\")]
+    InvalidEscape(&'input str, TokLoc<'input>),
 }
             
 /* FIXME: remove this
@@ -176,22 +227,22 @@ impl<'input> Default for TokLoc<'input> {
 
 // Basis for tokens of all different types
 pub trait LexerToken<'input> {
-    fn me(&'input mut self)->&'input mut TokLoc;
-    fn offset(&'input mut self)->usize
+    fn me(&mut self)->&mut TokLoc<'input>;
+    fn offset(&mut self)->usize
         { self.me().offset }
-    fn set_offset(&'input mut self, offset: usize)
+    fn set_offset(&mut self, offset: usize)
         { self.me().offset = offset; }
-    fn lineno(&'input mut self)->usize
+    fn lineno(&mut self)->usize
         { self.me().lineno }
-    fn set_lineno(&'input mut self, lineno: usize)
+    fn set_lineno(&mut self, lineno: usize)
         { self.me().lineno = lineno; }
-    fn col(&'input mut self)->usize
+    fn col(&mut self)->usize
         { self.me().col }
-    fn set_col(&'input mut self, col: usize)
+    fn set_col(&mut self, col: usize)
         { self.me().col = col; }
-    fn input(&'input mut self)->&'input str
+    fn input(&mut self)->&'input str
         { self.me().input }
-    fn set_input(&'input mut self, input: &'input str)
+    fn set_input(&mut self, input: &'input str)
         { self.me().input = input; }
 }
 
@@ -250,6 +301,12 @@ impl<'input> fmt::Display for SimpleToken<'input> {
 // FIXME: this might be changed to Option<Result<char, Error>> so that I/O
 // errors could be handled in a more sophisticated fashion.
 //
+// * prev_char  The character read before the current one, used to track
+//              line and column numbers
+//
+// * in_hex     True between the [ and ] of a hex string, where the input is
+//              hex bytes and colons rather than keywords and numbers
+//
 // * state:     The state of the lexical analyzer
 //
 // * loc:       Location information about the current character
@@ -257,6 +314,8 @@ impl<'input> fmt::Display for SimpleToken<'input> {
 pub struct Lexer<'input> {
     chars:      CharIndices<'input>,
     cur_char:   Option<Option<char>>,
+    prev_char:  Option<char>,
+    in_hex:     bool,
     cur_loc:    TokLoc<'input>,
     start_loc:  TokLoc<'input>
 }
@@ -267,9 +326,25 @@ impl<'input> Lexer<'input> {
         Lexer {
             chars:      input.char_indices(),
             cur_char:   Some(None),
+            prev_char:  None,
+            in_hex:     false,
             cur_loc:    cur_loc.clone(),
             start_loc:  cur_loc,
         }
+    }
+
+    // Move cur_loc to the character at the given offset, which is just
+    // after the previously read character, or to the end of the input.
+    fn advance_loc(&mut self, offset: usize) {
+        match self.prev_char {
+            None=>{},                   // First character, already at 1:1
+            Some('\n')=>{
+                self.cur_loc.lineno += 1;
+                self.cur_loc.col = 1;
+            },
+            Some(_)=>self.cur_loc.col += 1,
+        }
+        self.cur_loc.offset = offset;
     }
 
     // Record the starting location of a token
@@ -279,7 +354,9 @@ impl<'input> Lexer<'input> {
 
     // Retrieve the current character. 
     //
-    // Returns: None if at end of file, Some(c) for the next character
+    // Returns: None if at end of file, Some(c) for the next character. Reading
+    // a new character moves cur_loc to it; at end of file, cur_loc moves just
+    // past the end of the input.
     pub fn cur_char(&mut self)->Option<char> {
         match self.cur_char {
             None=>{
@@ -288,10 +365,19 @@ impl<'input> Lexer<'input> {
             Some(cache)=>{
                 match cache {
                     None=>{
-                        let c = self.chars.next();
-                        match c {
-                            None => None,
-                            Some(c) => Some(c.1),
+                        match self.chars.next() {
+                            None => {
+                                let len = self.cur_loc.input.len();
+                                self.advance_loc(len);
+                                self.cur_char = None;
+                                None
+                            },
+                            Some((offset, c)) => {
+                                self.advance_loc(offset);
+                                self.prev_char = Some(c);
+                                self.cur_char = Some(Some(c));
+                                Some(c)
+                            },
                         }
                     },
                     Some(c)=>Some(c),
@@ -329,8 +415,16 @@ impl<'input> Lexer<'input> {
     }
 
     // Return the location of the start of the token
-    pub fn tok_loc(&mut self) -> TokLoc {
+    pub fn tok_loc(&mut self) -> TokLoc<'input> {
         self.start_loc.clone()
+    }
+
+    // Return the token string and location for a single character token
+    // whose character was just read by next_char().
+    fn single_char_token(&mut self) -> (&'input str, TokLoc<'input>) {
+        self.start();
+        self.cur_char();        // Move cur_loc past the token
+        (self.token(), self.tok_loc())
     }
 
     fn comment(&mut self) {
@@ -343,27 +437,25 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    // Parse a number. The current character is one that can start a number,
-    // i.e. a digit, a period, or a plus or minus sign.
-    fn number(&'input mut self)-> LexerItem<'input> {
+    // Parse a number. We are passed the first character, which was just read
+    // by next_char() and is one that can start a number, i.e. a digit, a
+    // period, or a plus or minus sign.
+    fn number(&mut self, c: char)-> LexerItem<'input> {
         self.start();
-        let c = self.cur_char();
 
         match c {
-            None => panic!("internal error: unexpected EOF {:?}", c),
-            Some('0'..='9') =>
+            '0'..='9' =>
                 return self.number_digit(),
-            Some('-') | Some('+') =>
+            '-' | '+' =>
                 return self.number_sign(),
-            Some('.') => return self.number_dot(),
-            Some(c) =>panic!("internal error: unexpected character {:?}", c),
+            '.' => return self.number_dot(),
+            c =>panic!("internal error: unexpected character {:?}", c),
         }
     }
 
     // The first character was a sign, either plus or minus. We allow a digit
     // or a dot after this.
-    fn number_sign(&'input mut self)-> LexerItem<'input> {
-        self.start();
+    fn number_sign(&mut self)-> LexerItem<'input> {
         let c = self.cur_char();
 
         match c {
@@ -394,7 +486,7 @@ impl<'input> Lexer<'input> {
 
     // We have at least one digit to the left of any possible period so far,
     // collect up any more
-    fn number_digit(&'input mut self)-> LexerItem<'input> {
+    fn number_digit(&mut self)-> LexerItem<'input> {
         loop {
             let c = self.cur_char();
 
@@ -421,7 +513,7 @@ impl<'input> Lexer<'input> {
 
     // We parsed one or more digits, then a period. What's next? Possible
     // digits after the period
-    fn number_dot(&'input mut self) -> LexerItem<'input> {
+    fn number_dot(&mut self) -> LexerItem<'input> {
         loop {
             let c = self.cur_char();
 
@@ -446,7 +538,7 @@ impl<'input> Lexer<'input> {
     }
 
     // We saw the 'e' or 'E' that marks the start of an exponent
-    fn number_exponent(&'input mut self)-> LexerItem<'input> {
+    fn number_exponent(&mut self)-> LexerItem<'input> {
 
         // There may be a sign, either positive or negative, next.
         match self.cur_char() {
@@ -484,7 +576,7 @@ impl<'input> Lexer<'input> {
 
     // Parse a keyword. The current character is known to be a valid keyword
     // characters. Chop it off and let keyword_cont() take it from there.
-    fn keyword(&'input mut self)-> LexerItem<'input> {
+    fn keyword(&mut self)-> LexerItem<'input> {
         self.start();
         self.discard_char();
         self.keyword_cont()
@@ -495,7 +587,7 @@ impl<'input> Lexer<'input> {
     // may or may not be a valid keyword characters and could be EOF.
     // The function start() must have been called to mark the beginning of
     // the keyword.
-    fn keyword_cont(&'input mut self)-> LexerItem<'input> {
+    fn keyword_cont(&mut self)-> LexerItem<'input> {
         // FIXME: just FIXME
         loop {
             let c = self.cur_char();
@@ -517,7 +609,7 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    fn lookup_keyword(&'input mut self, cmd: &str)-> LexerItem<'input> {
+    fn lookup_keyword(&mut self, cmd: &str)-> LexerItem<'input> {
 
         let tok = match cmd {
             "break"=>Tok::Break(self.token()),
@@ -542,7 +634,10 @@ impl<'input> Lexer<'input> {
     // get here
     //
     // Returns: Ok(Tok, TokLoc) on success, Err(LexicalError) on failure
-    fn text_string(&'input mut self)-> LexerItem<'input> {
+    fn text_string(&mut self)-> LexerItem<'input> {
+        // The token is the text between the quotes
+        self.cur_char();
+        self.start();
 
         loop {
             match self.next_char() {
@@ -556,18 +651,57 @@ impl<'input> Lexer<'input> {
         }
     }
 
+    // Parse a sequence of hex digits inside a hex string. The first digit was
+    // just read by next_char(). The parser decides whether the value fits in
+    // a byte.
+    fn hex_byte(&mut self)-> LexerItem<'input> {
+        self.start();
+
+        loop {
+            match self.cur_char() {
+                Some(c) if c.is_ascii_hexdigit()=>self.discard_char(),
+                _=>return LexerItem {res: Ok((Tok::HexByte(self.token()),
+                    self.tok_loc()))},
+            }
+        }
+    }
+
+    // Get the next token inside a hex string, i.e. between [ and ]
+    fn next_hex(&mut self)-> Option<ParserItem<'input>> {
+        loop {
+            match self.next_char() {
+                None=>return None,      // EOF, the parser reports the missing ]
+                Some(' ') | Some('\t') | Some('\n')=>{},
+                Some(':')=>{
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::Colon(token), tok_loc)),
+                    }))
+                },
+                Some(']')=>{
+                    self.in_hex = false;
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::RBracket(token), tok_loc)),
+                    }))
+                },
+                Some(c) if c.is_ascii_hexdigit()=>
+                    return Some(ParserItem::from(self.hex_byte())),
+                Some(_)=>{
+                    self.start();
+                    return Some(ParserItem::from(self.invalid()))
+                },
+            }
+        }
+    }
+
     // Skip a whitespace sequence, if any. We've discarded the initial
     // whitespace character.
     fn skip_whitespace(&mut self) {
         loop {
             match self.cur_char() {
                 None=>break,
-                Some(' ')=>self.discard_char(),
-                Some('\n')=>{
-                    self.cur_loc.lineno += 1;
-                    self.cur_loc.col = 1;
-                    self.discard_char();
-                }
+                Some(' ') | Some('\t') | Some('\n')=>self.discard_char(),
                 Some(_)=>break,
             }
         }
@@ -575,7 +709,7 @@ impl<'input> Lexer<'input> {
 
     // Handle invalid input by gobbling up everything up to a character that
     // may mark the end of a syntactical unit.
-    fn invalid(&'input mut self) -> LexerItem<'input> {
+    fn invalid(&mut self) -> LexerItem<'input> {
         let result: LexerItem<'input>;
 
         loop {
@@ -586,7 +720,8 @@ impl<'input> Lexer<'input> {
                                 self.tok_loc()))};
                     break;
                 },
-                Some(';') | Some('}') | Some('\n') | Some(' ') => {
+                Some(';') | Some(':') | Some('}') | Some(']') | Some('\n') |
+                    Some(' ') => {
                     result = LexerItem {res: Err(LexicalError::InvalidInput(self.token(),
                         self.tok_loc()))};
                     break;
@@ -600,7 +735,7 @@ impl<'input> Lexer<'input> {
         match result.res {
             Err(e) => match e {
                 LexicalError::InvalidInput(f1, f2) =>
-                    eprintln!("{}: Invalid token \"{}\"", f1, f2),
+                    libexpectb::debug!("{}: Invalid token \"{}\"", f1, f2),
                 x => panic!("Unexpect error {}", x),
             },
             Ok(o) => panic!("Shouldn't ever be Ok({:?})", o),
@@ -611,10 +746,14 @@ impl<'input> Lexer<'input> {
 }
 
 impl<'input> Iterator for Lexer<'input> {
-    type Item = &'input ParserItem<'input>;
+    type Item = ParserItem<'input>;
 
-    //fn next(&'input mut self) -> Option<Self::Item> {
+    //fn next(&mut self) -> Option<Self::Item> {
     fn next<'a>(&mut self) -> Option<Self::Item> {
+        if self.in_hex {
+            return self.next_hex();
+        }
+
         loop {
             let c = self.next_char();
 
@@ -623,60 +762,55 @@ impl<'input> Iterator for Lexer<'input> {
             match c {
                 None => return None,            // EOF
 
-                Some('\n')=>{
-                    self.cur_loc.lineno += 1;
-                    self.cur_loc.col = 1;
-                },
+                Some('\n')=>{},
                 Some(':')=>{
-                    let token = self.token();
-                    let tok_loc = self.tok_loc();
-                    return Some(&ParserItem::from(LexerItem {
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
                         res: Ok((Tok::Colon(token), tok_loc)),
                     }))
                 },
                 Some(';')=>{
-                    let token = self.token();
-                    let tok_loc = self.tok_loc();
-                    return Some(&ParserItem::from(LexerItem {
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
                         res: Ok((Tok::Semicolon(token), tok_loc)),
                     }))
                 },
                 Some('{')=>{
-                    let token = self.token();
-                    let tok_loc = self.tok_loc();
-                    return Some(&ParserItem::from(LexerItem {
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
                         res: Ok((Tok::LBrace(token), tok_loc)),
                     }))
                 },
                 Some('}')=>{
-                    let token = self.token();
-                    let tok_loc = self.tok_loc();
-                    return Some(&ParserItem::from(LexerItem {
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
                         res: Ok((Tok::RBrace(token), tok_loc)),
                     }))
                 }
-                Some('"')=>return Some(&ParserItem::from(self.text_string())),
+                Some(']')=>{
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::RBracket(token), tok_loc)),
+                    }))
+                }
+                Some('"')=>return Some(ParserItem::from(self.text_string())),
                 Some(' ') | Some('\t')=>self.skip_whitespace(),
                 Some('#')=>self.comment(),
-                Some('x')=>{
-                    // this might be the start of a keyword or of a hex
-                    // string, but it's the start of something.
+                Some('[')=>{
+                    self.in_hex = true;
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::HexStringStart(token), tok_loc)),
+                    }))
+                }
+                Some('a'..='z') | Some('A'..='Z') | Some('_')=>
+                    return Some(ParserItem::from(self.keyword())),
+                Some(c @ ('0'..='9' | '.' | '+' | '-'))=>
+                    return Some(ParserItem::from(self.number(c))),
+                Some(_)=>{
                     self.start();
-                    let c = self.cur_char();
-                    match c {
-                        None=>return Some(&ParserItem::from(self.invalid())),
-                        Some('"')=>return Some(&ParserItem::from(LexerItem {
-                            res: Ok((Tok::HexStringStart(self.token()),
-                                self.tok_loc()))})),
-                        Some(_)=>return Some(&ParserItem::from(self.keyword_cont())), 
-                    } 
-                }, 
-                Some('a'..='w') | Some('y'..='z') | Some('A'..='Z') |
-                    Some('_')=>
-                    return Some(&ParserItem::from(self.keyword())),
-                Some('0'..='9') | Some('.') | Some('+') | Some('-')=>
-                    return Some(&ParserItem::from(self.number())),
-                Some(_)=>return Some(&ParserItem::from(self.invalid())),
+                    return Some(ParserItem::from(self.invalid()))
+                },
             };
         }
     }
@@ -792,12 +926,12 @@ mod test {
 
             match i {
                 0=>test_assert_match(actual, (Tok::Break("break"), TokLoc {
-                        offset: 1,
+                        offset: 0,
                         lineno: 1,
                         col: 1,
                         input: &input,
                     })),
-                1=>test_assert_match(actual, (Tok::Break(";"), TokLoc {
+                1=>test_assert_match(actual, (Tok::Semicolon(";"), TokLoc {
                         offset: 5,
                         lineno: 1,
                         col: 6,
@@ -819,7 +953,7 @@ mod test {
             TestData {input: "0", 
                 expected:  LexerItem {
                     res: Ok((Tok::Float("0"), TokLoc {
-                        offset: 1,
+                        offset: 0,
                         lineno: 1,
                         col: 1,
                         input: "0",
@@ -952,13 +1086,13 @@ mod test {
     fn test_lexer_all_tokens() {
         let input = "# This is a test of the lexer\n".to_owned() +
             "\t# This was indented with a tab\n" +
-            "send x\"0123 ff 1 0\" x\"aa\";\n" +
-            "expect x\"f0:f0 0f : 0f \";\n" +
+            "send [0123 ff 1 0] [aa];\n" +
+            "expect [f0:f0 0f : 0f ];\n" +
             "sleep 0.1;\n" +
             "loop {\n" +
             "    match {\n" +
-            "    try x\"a:f\" { break; }\n" +
-            "    try x\"12:7f ab\" {\n" +
+            "    try [a:f] { break; }\n" +
+            "    try [12:7f ab] {\n" +
             "        println \"string\";\n" +
             "        print \"one\" \" two\" \"\\n\";\n" +
             "        exit success;\n" +
@@ -978,6 +1112,79 @@ mod test {
                 println!("token {:?}", lex);
             }
             println!("Reached EOF");
+    }
+
+    #[test]
+    fn test_lexer_hex_string_brackets() {
+        let input = "send [];";
+        let lexer = Lexer::new(&input);
+        let expected = [
+            (Tok::Send("send"), 0, 1),
+            (Tok::HexStringStart("["), 5, 6),
+            (Tok::RBracket("]"), 6, 7),
+            (Tok::Semicolon(";"), 7, 8),
+        ];
+        let mut i = 0;
+        for actual in lexer {
+            println!("actual token {:?}", actual);
+            assert!(actual.is_ok());
+            assert!(i < expected.len());
+            let (tok, offset, col) = expected[i];
+            test_assert_match(actual.unwrap(), (tok, TokLoc {
+                    offset: offset,
+                    lineno: 1,
+                    col: col,
+                    input: &input,
+                }));
+            i = i + 1;
+        }
+        assert_eq!(i, expected.len());
+    }
+
+    #[test]
+    fn test_lexer_hex_bytes() {
+        let input = "expect [f0:F0 a\n 0123];";
+        let lexer = Lexer::new(&input);
+        let expected = [
+            (Tok::Expect("expect"), 0, 1, 1),
+            (Tok::HexStringStart("["), 7, 1, 8),
+            (Tok::HexByte("f0"), 8, 1, 9),
+            (Tok::Colon(":"), 10, 1, 11),
+            (Tok::HexByte("F0"), 11, 1, 12),
+            (Tok::HexByte("a"), 14, 1, 15),
+            (Tok::HexByte("0123"), 17, 2, 2),
+            (Tok::RBracket("]"), 21, 2, 6),
+            (Tok::Semicolon(";"), 22, 2, 7),
+        ];
+        let mut i = 0;
+        for actual in lexer {
+            println!("actual token {:?}", actual);
+            assert!(actual.is_ok());
+            assert!(i < expected.len());
+            let (tok, offset, lineno, col) = expected[i];
+            test_assert_match(actual.unwrap(), (tok, TokLoc {
+                    offset: offset,
+                    lineno: lineno,
+                    col: col,
+                    input: &input,
+                }));
+            i = i + 1;
+        }
+        assert_eq!(i, expected.len());
+    }
+
+    #[test]
+    fn test_lexer_hex_invalid() {
+        let input = "[zz:ff]";
+        let tokens: Vec<_> = Lexer::new(&input).collect();
+        println!("tokens {:?}", tokens);
+        assert_eq!(tokens.len(), 5);
+        assert!(matches!(tokens[0], Ok((_, Tok::HexStringStart("["), _))));
+        assert!(matches!(tokens[1],
+            Err(super::LexicalError::InvalidInput("zz", _))));
+        assert!(matches!(tokens[2], Ok((_, Tok::Colon(":"), _))));
+        assert!(matches!(tokens[3], Ok((_, Tok::HexByte("ff"), _))));
+        assert!(matches!(tokens[4], Ok((_, Tok::RBracket("]"), _))));
     }
 
     fn test_assert_match(actual: (TokLoc, Tok, TokLoc),

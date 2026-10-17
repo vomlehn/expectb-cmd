@@ -54,6 +54,15 @@ pub enum ExpectbAppError {
 
     #[error("Invalid --timeout value \"{0}\", must be a positive number of seconds or \"none\"")]
     InvalidTimeout(String),
+
+    #[error("Invalid --max-buffer value \"{0}\", must be an integer")]
+    InvalidMaxBuffer(String),
+
+    #[error("Unknown I/O type \"{0}\"")]
+    UnknownIoType(String),
+
+    #[error("Unable to create {0} I/O object: {1}")]
+    IoCreateFailed(String, ExpectbExecutorError),
 }
 
 // Defaults for command line options
@@ -86,17 +95,31 @@ fn expectb_app_from_args<'a, 'input>(args: Vec<&'a str>)->
     parse_and_execute(app, &input)
 }
 
+// Check the options and parse the command file before creating the I/O
+// object, so that errors are found, and --no-execute returns, without
+// touching the I/O object
 fn parse_and_execute<'input>(app: ArgMatches, input: &'input str)->
     Result<(), ExpectbAppError> {
-    let expectb = match make_expectb(&app, &input) {
-        Err(e)=>return Err(e),
-        Ok(expectb)=>expectb,
-    };
+    let max_buffer = parse_max_buffer(app.value_of("MAXBUFFER"))?;
+    let max_retries = parse_max_retries(app.value_of("MAXRETRIES"))?;
+    let timeout = parse_timeout(app.value_of("TIMEOUT"))?;
+    let cmds = compile(&input)?;
 
-    match app.is_present("NOEXECUTE") {
-        true=>Ok(()),
-        false=>run(expectb),
+    if app.is_present("NOEXECUTE") {
+        return Ok(());
     }
+
+    let args: Vec::<&str> = match app.values_of("IOARGS") {
+        None=>Vec::<&str>::new(),
+        Some(values)=>values.collect(),
+    };
+    libexpectb::debug!("I/O arguments are {:?}", args);
+
+    let io = make_io(app.value_of("IO").unwrap(), args)?;
+    // FIXME: finish this
+    let verbose = 0;
+
+    run(Expectb::new(max_buffer, max_retries, timeout, verbose, io, cmds))
 }
 
 fn parse_cmdline(args: &[&str])->ArgMatches {
@@ -164,32 +187,15 @@ fn parse_cmdline(args: &[&str])->ArgMatches {
     app
 }
 
-fn make_expectb<'input>(app: &ArgMatches, input: &'input str)->
-    Result<Expectb, ExpectbAppError> {
-    let max_buffer: Option<usize> = if !app.is_present("MAXBUFFER") { None }
-        else { Some(app.value_of("MAXBUFFER").unwrap().parse().unwrap()) };
-    let max_retries = parse_max_retries(app.value_of("MAXRETRIES"))?;
-    let timeout = parse_timeout(app.value_of("TIMEOUT"))?;
-    // FIXME: finish this
-    let verbose = 0;
-
-    let args: Vec::<&str>;
-
-    if !app.is_present("IOARGS") {
-        args = Vec::<&str>::new();
-    } else {
-        assert_ne!(app.occurrences_of("IOARGS"), 0);
-        args = app.values_of("IOARGS").unwrap().collect();
-        libexpectb::debug!("I/O arguments are {:?}", args);
+// Parse the --max-buffer value, an integer. The default is no limit.
+fn parse_max_buffer(value: Option<&str>)->Result<Option<usize>, ExpectbAppError> {
+    match value {
+        None=>Ok(None),
+        Some(value)=>match value.parse::<usize>() {
+            Ok(max_buffer)=>Ok(Some(max_buffer)),
+            Err(_)=>Err(ExpectbAppError::InvalidMaxBuffer(value.to_string())),
+        },
     }
-
-    let io_info = app.value_of("IO").unwrap();
-    let io = make_io(io_info, args);
-
-    let cmds = compile(&input)?;
-
-    Ok(Expectb::new(max_buffer, max_retries, timeout, verbose, io,
-        cmds))
 }
 
 // Parse the --max-retries value: an integer or "none" for no limit. The
@@ -269,7 +275,8 @@ pub fn compile<'err, 'inp>(input: &'inp str)->
 //              attributes, though embedded spaces are fine.
 //              Naturally, commas are excluded from attributes
 //              but all other characters are allowed.
-fn make_io(io_info: &str, args: Vec::<&str>)->Box<dyn Io> {
+fn make_io(io_info: &str, args: Vec::<&str>)->
+    Result<Box<dyn Io>, ExpectbAppError> {
     let (io_type, io_attrs) = match io_info.find(':') {
         None=>{
             (io_info, Vec::<&str>::new())
@@ -289,15 +296,10 @@ fn make_io(io_info: &str, args: Vec::<&str>)->Box<dyn Io> {
 
     let io_res = match io_type {
         "socket"=>Socket::new(&io_attrs, &args),
-        _=>panic!("Unknown I/O type \"{}\"", io_type),
-    };
-    let io = match io_res {
-        Err(_)=>panic!("Failed to create object of I/O type {}",
-            io_type),
-        Ok(io)=>io,
+        _=>return Err(ExpectbAppError::UnknownIoType(io_type.to_string())),
     };
 
-    io
+    io_res.map_err(|e| ExpectbAppError::IoCreateFailed(io_type.to_string(), e))
 }
 
 fn run<'input>(mut expectb: Expectb)->
@@ -972,6 +974,63 @@ println!("Accepting connection");
             try [41 0a:0f] { println \"got A\"; break; } \
             otherwise { exit failure; } } sleep 0.5; }");
         assert_eq!(compile_to_string(&displayed), displayed);
+    }
+
+    // Run the command line in args on script, without reading a command file
+    fn run_cmdline(args: &[&str], script: &str)->Result<(), ExpectbAppError> {
+        let mut cmdline = vec!["expectb"];
+        cmdline.extend_from_slice(args);
+        super::parse_and_execute(super::parse_cmdline(&cmdline), script)
+    }
+
+    #[test]
+    fn test_no_execute_skips_io() {
+        // Listening on an address that isn't local would fail, so this only
+        // succeeds if --no-execute doesn't create the I/O object
+        let result = run_cmdline(&["-n", "cmdfile",
+            "socket:inet,stream,tcp,passive", "8.8.8.8:80"], "send \"x\";");
+        assert!(result.is_ok(), "{:?}", result);
+    }
+
+    #[test]
+    fn test_parse_error_before_io() {
+        let result = run_cmdline(&["cmdfile", "serial", "/dev/ttyS0"],
+            "send;");
+        assert!(matches!(result, Err(ExpectbAppError::ParseError(_))),
+            "{:?}", result);
+    }
+
+    #[test]
+    fn test_unknown_io_type() {
+        let result = run_cmdline(&["cmdfile", "serial", "/dev/ttyS0"],
+            "send \"x\";");
+        match result {
+            Err(ExpectbAppError::UnknownIoType(io_type))=>
+                assert_eq!(io_type, "serial"),
+            _=>panic!("Unexpected result {:?}", result),
+        }
+    }
+
+    #[test]
+    fn test_io_create_failed() {
+        let result = run_cmdline(&["cmdfile", "socket:inet,stream,tcp",
+            "127.0.0.1:1"], "send \"x\";");
+        match result {
+            Err(ExpectbAppError::IoCreateFailed(io_type,
+                ExpectbExecutorError::ConnectFailed(addr, _)))=>{
+                assert_eq!(io_type, "socket");
+                assert_eq!(addr.to_string(), "127.0.0.1:1");
+            },
+            _=>panic!("Unexpected result {:?}", result),
+        }
+    }
+
+    #[test]
+    fn test_invalid_max_buffer() {
+        let result = run_cmdline(&["-m", "abc", "cmdfile", "socket",
+            "127.0.0.1:1"], "send \"x\";");
+        assert!(matches!(result, Err(ExpectbAppError::InvalidMaxBuffer(_))),
+            "{:?}", result);
     }
 
     #[test]

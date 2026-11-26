@@ -12,7 +12,8 @@
 .Op Fl m Ar max-buffer
 .Op Fl r Ar max-retries
 .Op Fl t Ar timeout
-.Ar cmdfile
+.Op Fl c Ar commands ...
+.Op Oo Fl f Oc Ar cmdfile
 .Ar io-type Ns Op : Ns Ar attributes
 .Op Ar io-args ...
 .Sh DESCRIPTION
@@ -25,10 +26,37 @@ the script plays the other end of the conversation and
 exits with a failure status as soon as the software under test says
 something unexpected.
 .Pp
-The script in
+As with
+.Xr expect 1 ,
+the script is the
+.Fl c
+commands, in the order given, followed by the contents of
+.Ar cmdfile .
 .Ar cmdfile
-is parsed completely before anything is executed, so a script with a
-syntax error does nothing.
+is given by
+.Fl f
+or as the first argument; it is
+.Ar io-type
+that comes first when
+.Fl c
+or
+.Fl f
+is used.
+A
+.Ar cmdfile
+of
+.Dq -
+means standard input; use
+.Dq ./-
+for a file named
+.Dq - .
+.Pp
+The whole script is read and parsed before anything is executed, so a
+script with a syntax error does nothing.
+Unlike
+.Xr expect 1 ,
+this is true of a script on standard input too: it is read to its end,
+not one command at a time.
 The I/O object is given by
 .Ar io-type ,
 its
@@ -39,9 +67,22 @@ that follow; see
 .Sx I/O OBJECTS .
 .Sh OPTIONS
 .Bl -tag -width Ds
+.It Fl c Ar commands
+Run
+.Ar commands
+before any
+.Ar cmdfile .
+This may be given more than once; each
+.Ar commands
+is a complete part of the script, put on a line of its own.
 .It Fl d , Fl Fl debug
 Print debugging information on standard error, including each command
 as it is executed.
+.It Fl f Ar cmdfile , Fl Fl from-file Ns = Ns Ar cmdfile
+Read the script from
+.Ar cmdfile ,
+or from standard input if it is
+.Dq - .
 .It Fl h , Fl Fl help
 Print a help message and exit.
 .It Fl m Ar max-buffer , Fl Fl max-buffer Ns = Ns Ar max-buffer
@@ -51,9 +92,8 @@ If a read makes the unmatched input grow past this,
 reports an error and exits with a failure status.
 The default is no limit.
 .It Fl n , Fl Fl no-execute
-Parse
-.Ar cmdfile
-and report any errors, but don't execute it or create the I/O object.
+Parse the script and report any errors, but don't execute it or create
+the I/O object.
 .It Fl r Ar max-retries , Fl Fl max-retries Ns = Ns Ar max-retries
 Maximum number of reads a single
 .Ic expect

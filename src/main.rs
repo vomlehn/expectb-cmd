@@ -5,7 +5,7 @@
 use clap::{App, Arg, ArgMatches};
 use libc::{EXIT_FAILURE, EXIT_SUCCESS};
 use std::fs::read_to_string;
-use std::io;
+use std::io::{self, Read};
 use std::time::Duration;
 use std::{env, process};
 use thiserror::Error;
@@ -35,8 +35,14 @@ pub enum ExpectbAppError {
     #[error("dummy error, remove this")]
     DummyError,
 
-    #[error("Unable to read command file {0}")]
-    CantReadCommandFile(io::Error),
+    #[error("Unable to read command file {0}: {1}")]
+    CantReadCommandFile(String, io::Error),
+
+    #[error("No command file given")]
+    MissingCmdfile,
+
+    #[error("No I/O type given")]
+    MissingIoType,
 
     // FIXME: this probably shouldn't have Lexer things like Tok, LexicalError, etc
     // LALRPOP detected a parsing error
@@ -85,26 +91,150 @@ fn main() {
     process::exit(status);
 }
 
-fn expectb_app_from_args<'a, 'input>(
+/// Parse the command line, read the script and run it.
+///
+/// # Arguments
+///
+/// * `args` - The command line, starting with the program name
+///
+/// # Errors
+///
+/// Returns an error if the script can't be read, compiled or executed, or
+/// the command line is invalid.
+fn expectb_app_from_args<'a>(
     args: Vec<&'a str>,
 ) -> Result<(), ExpectbAppError> {
     let app = parse_cmdline(&args);
-    let cmdfile = app.value_of("CMDFILE").unwrap();
+    let invocation = Invocation::from_matches(&app)?;
+    let input = read_script(&invocation)?;
 
-    let input = match read_to_string(cmdfile) {
-        Err(e) => return Err(ExpectbAppError::CantReadCommandFile(e)),
-        Ok(input) => input,
-    };
-
-    parse_and_execute(app, &input)
+    parse_and_execute(&app, &invocation, &input)
 }
 
-// Check the options and parse the command file before creating the I/O
-// object, so that errors are found, and --no-execute returns, without
-// touching the I/O object
-fn parse_and_execute<'input>(
-    app: ArgMatches,
-    input: &'input str,
+/// What the command line asks for: where the script comes from, and the
+/// I/O object to run it on. As with expect(1), the script is the -c
+/// commands, in the order given, followed by the contents of the command
+/// file, if there is one.
+#[derive(Debug, PartialEq)]
+struct Invocation<'a> {
+    /// Script text given with -c, in command line order
+    commands: Vec<&'a str>,
+    /// The command file, given by -f, --from-file or the first positional
+    /// argument. "-" means standard input
+    cmdfile: Option<&'a str>,
+    /// The I/O type and its attributes
+    io: &'a str,
+    /// The I/O object-specific arguments
+    io_args: Vec<&'a str>,
+}
+
+impl<'a> Invocation<'a> {
+    /// Sort the parsed command line into script sources and I/O object.
+    /// The first positional argument is the command file only when
+    /// neither -c nor -f gives a script; otherwise it is the I/O type.
+    ///
+    /// # Arguments
+    ///
+    /// * `app` - The parsed command line
+    ///
+    /// # Returns
+    ///
+    /// The script sources and I/O object the command line asks for.
+    ///
+    /// # Errors
+    ///
+    /// Returns `MissingCmdfile` if nothing gives a script, or
+    /// `MissingIoType` if no positional argument is left for the I/O type.
+    fn from_matches(
+        app: &'a ArgMatches,
+    ) -> Result<Invocation<'a>, ExpectbAppError> {
+        let commands: Vec<&str> = match app.values_of("COMMANDS") {
+            None => Vec::new(),
+            Some(values) => values.collect(),
+        };
+        let mut args = match app.values_of("ARGS") {
+            None => Vec::new(),
+            Some(values) => values.collect::<Vec<&str>>(),
+        }
+        .into_iter();
+        let cmdfile = match app.value_of("FROMFILE") {
+            Some(cmdfile) => Some(cmdfile),
+            None if commands.is_empty() => args.next(),
+            None => None,
+        };
+        if cmdfile.is_none() && commands.is_empty() {
+            return Err(ExpectbAppError::MissingCmdfile);
+        }
+        let io = args.next().ok_or(ExpectbAppError::MissingIoType)?;
+
+        Ok(Invocation {
+            commands,
+            cmdfile,
+            io,
+            io_args: args.collect(),
+        })
+    }
+}
+
+/// Read the whole script before any of it is run: the -c commands, one
+/// per line, then the command file. Unlike expect(1), a script on
+/// standard input is read to its end, not one command at a time.
+///
+/// # Arguments
+///
+/// * `invocation` - Where the script comes from
+///
+/// # Returns
+///
+/// The text of the script.
+///
+/// # Errors
+///
+/// Returns `CantReadCommandFile` if the command file or standard input
+/// can't be read.
+fn read_script(invocation: &Invocation) -> Result<String, ExpectbAppError> {
+    let mut script = String::new();
+    for command in &invocation.commands {
+        script.push_str(command);
+        script.push('\n');
+    }
+
+    let result = match invocation.cmdfile {
+        None => return Ok(script),
+        Some("-") => io::stdin().read_to_string(&mut script).map(|_| ()),
+        Some(cmdfile) => {
+            read_to_string(cmdfile).map(|text| script.push_str(&text))
+        }
+    };
+
+    result.map_err(|e| {
+        let name = match invocation.cmdfile {
+            Some("-") => "standard input",
+            cmdfile => cmdfile.unwrap_or(""),
+        };
+        ExpectbAppError::CantReadCommandFile(name.to_string(), e)
+    })?;
+    Ok(script)
+}
+
+/// Check the options and compile the script before creating the I/O
+/// object, so that errors are found, and --no-execute returns, without
+/// touching the I/O object; then run the script.
+///
+/// # Arguments
+///
+/// * `app`        - The parsed command line
+/// * `invocation` - The I/O object the command line asks for
+/// * `input`      - The text of the script
+///
+/// # Errors
+///
+/// Returns an error if an option is invalid, the script doesn't compile,
+/// the I/O object can't be created or the script fails.
+fn parse_and_execute(
+    app: &ArgMatches,
+    invocation: &Invocation,
+    input: &str,
 ) -> Result<(), ExpectbAppError> {
     let max_buffer = parse_max_buffer(app.value_of("MAXBUFFER"))?;
     let max_retries = parse_max_retries(app.value_of("MAXRETRIES"))?;
@@ -115,13 +245,10 @@ fn parse_and_execute<'input>(
         return Ok(());
     }
 
-    let args: Vec<&str> = match app.values_of("IOARGS") {
-        None => Vec::<&str>::new(),
-        Some(values) => values.collect(),
-    };
+    let args = invocation.io_args.clone();
     libexpectb::debug!("I/O arguments are {:?}", args);
 
-    let io = make_io(app.value_of("IO").unwrap(), args)?;
+    let io = make_io(invocation.io, args)?;
     let verbose = if app.is_present("VERBOSE") { 1 } else { 0 };
 
     run(Expectb::new(
@@ -139,12 +266,8 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
         .version("0.1.0")
         .author("David M. VomLehn")
         .about("I/O test tool")
-        .arg(Arg::with_name("HELP")
-             .help("Print help message")
-             .value_name("help")
-             .takes_value(false)
-             .short('h')
-             .long("help"))
+        .override_usage("expectb [OPTIONS] [-c <commands>]... \
+            [-f <cmdfile> | <cmdfile>] <io-type> [io-args]...")
         .arg(Arg::with_name("DEBUG")
              .help("Print debugging information on stderr")
              .takes_value(false)
@@ -179,18 +302,25 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .takes_value(false)
              .short('v')
              .long("verbose"))
-        .arg(Arg::with_name("CMDFILE")
-             .help("Name of command file")
+        .arg(Arg::with_name("COMMANDS")
+             .help("Run these commands before any command file (repeatable)")
+             .value_name("commands")
+             .takes_value(true)
+             .multiple_occurrences(true)
+             .allow_hyphen_values(true)
+             .short('c'))
+        .arg(Arg::with_name("FROMFILE")
+             .help("Read commands from this file, \"-\" for standard input")
              .value_name("cmdfile")
-             .required(true))
-        .arg(Arg::with_name("IO")
-             .help("Type of I/O object on which to operate")
-             .value_name("io-type")
-             .required(true))
-        .arg(Arg::with_name("IOARGS")
-             .help("I/O object-specific arguments")
-             .multiple(true)
-             .value_name("io-args"))
+             .takes_value(true)
+             .allow_hyphen_values(true)
+             .short('f')
+             .long("from-file"))
+        .arg(Arg::with_name("ARGS")
+             .help("Command file, unless -c or -f is given, then the \
+                 I/O type and its arguments")
+             .value_name("args")
+             .multiple(true))
         .get_matches_from(args);
     set_debug(app.is_present("DEBUG"));
     libexpectb::debug!("Command line {:?}", args);
@@ -924,7 +1054,7 @@ mod tests {
         }
     */
 
-    use super::{compile, ExpectbAppError};
+    use super::{compile, ExpectbAppError, Invocation};
 
     // Compile input and return the commands as a string
     fn compile_to_string(input: &str) -> String {
@@ -1010,11 +1140,148 @@ mod tests {
         assert_eq!(compile_to_string(&displayed), displayed);
     }
 
-    // Run the command line in args on script, without reading a command file
+    /// Run the command line in args on script, without reading a command
+    /// file.
+    ///
+    /// # Arguments
+    ///
+    /// * `args`   - The command line, without the program name
+    /// * `script` - The script to run in place of the command file
+    ///
+    /// # Returns
+    ///
+    /// The result of running the script.
     fn run_cmdline(args: &[&str], script: &str) -> Result<(), ExpectbAppError> {
         let mut cmdline = vec!["expectb"];
         cmdline.extend_from_slice(args);
-        super::parse_and_execute(super::parse_cmdline(&cmdline), script)
+        let app = super::parse_cmdline(&cmdline);
+        let invocation = Invocation::from_matches(&app)?;
+        super::parse_and_execute(&app, &invocation, script)
+    }
+
+    /// Sort the command line in args into script sources and I/O object.
+    ///
+    /// # Arguments
+    ///
+    /// * `args` - The command line, without the program name
+    /// * `test` - Called with the result
+    fn with_invocation<F>(args: &[&str], test: F)
+    where
+        F: FnOnce(Result<Invocation, ExpectbAppError>),
+    {
+        let mut cmdline = vec!["expectb"];
+        cmdline.extend_from_slice(args);
+        let app = super::parse_cmdline(&cmdline);
+        test(Invocation::from_matches(&app));
+    }
+
+    #[test]
+    fn test_invocation_positional_cmdfile() {
+        with_invocation(&["script", "socket", "a", "b"], |inv| {
+            assert_eq!(
+                inv.unwrap(),
+                Invocation {
+                    commands: vec![],
+                    cmdfile: Some("script"),
+                    io: "socket",
+                    io_args: vec!["a", "b"]
+                }
+            );
+        });
+        with_invocation(&["-", "socket"], |inv| {
+            assert_eq!(inv.unwrap().cmdfile, Some("-"));
+        });
+    }
+
+    #[test]
+    fn test_invocation_from_file() {
+        for flag in ["-f", "--from-file"] {
+            let args = [flag, "script", "socket", "a"];
+            with_invocation(&args, |inv| {
+                assert_eq!(
+                    inv.unwrap(),
+                    Invocation {
+                        commands: vec![],
+                        cmdfile: Some("script"),
+                        io: "socket",
+                        io_args: vec!["a"]
+                    }
+                );
+            });
+        }
+        with_invocation(&["-f", "-", "socket"], |inv| {
+            assert_eq!(inv.unwrap().cmdfile, Some("-"));
+        });
+    }
+
+    #[test]
+    fn test_invocation_commands() {
+        with_invocation(
+            &["-c", "send \"a\";", "-c", "exit success;", "socket", "x"],
+            |inv| {
+                assert_eq!(
+                    inv.unwrap(),
+                    Invocation {
+                        commands: vec!["send \"a\";", "exit success;"],
+                        cmdfile: None,
+                        io: "socket",
+                        io_args: vec!["x"]
+                    }
+                );
+            },
+        );
+        with_invocation(&["-c", "break;", "-f", "script", "socket"], |inv| {
+            let inv = inv.unwrap();
+            assert_eq!(inv.commands, vec!["break;"]);
+            assert_eq!(inv.cmdfile, Some("script"));
+            assert_eq!(inv.io, "socket");
+        });
+    }
+
+    #[test]
+    fn test_invocation_missing_cmdfile() {
+        with_invocation(&[], |inv| {
+            assert!(matches!(inv, Err(ExpectbAppError::MissingCmdfile)));
+        });
+    }
+
+    #[test]
+    fn test_invocation_missing_io_type() {
+        with_invocation(&["script"], |inv| {
+            assert!(matches!(inv, Err(ExpectbAppError::MissingIoType)));
+        });
+        with_invocation(&["-c", "break;", "-f", "script"], |inv| {
+            assert!(matches!(inv, Err(ExpectbAppError::MissingIoType)));
+        });
+    }
+
+    #[test]
+    fn test_read_script() {
+        let path = std::env::temp_dir()
+            .join(format!("expectb-test-{}", std::process::id()));
+        std::fs::write(&path, "exit success;\n").unwrap();
+        let inv = Invocation {
+            commands: vec!["print \"a\";", "break;"],
+            cmdfile: path.to_str(),
+            io: "socket",
+            io_args: vec![],
+        };
+        let script = super::read_script(&inv);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(script.unwrap(), "print \"a\";\nbreak;\nexit success;\n");
+
+        let inv = Invocation {
+            commands: vec![],
+            cmdfile: Some("/nonexistent/expectb"),
+            io: "socket",
+            io_args: vec![],
+        };
+        match super::read_script(&inv) {
+            Err(ExpectbAppError::CantReadCommandFile(name, _)) => {
+                assert_eq!(name, "/nonexistent/expectb")
+            }
+            result => panic!("Unexpected result {:?}", result),
+        }
     }
 
     #[test]

@@ -45,8 +45,11 @@ as it is executed.
 .It Fl h , Fl Fl help
 Print a help message and exit.
 .It Fl m Ar max-buffer , Fl Fl max-buffer Ns = Ns Ar max-buffer
-Maximum buffer size.
-This is accepted but currently has no effect.
+Maximum number of bytes of input that has been read but not yet matched.
+If a read makes the unmatched input grow past this,
+.Nm
+reports an error and exits with a failure status.
+The default is no limit.
 .It Fl n , Fl Fl no-execute
 Parse
 .Ar cmdfile
@@ -72,7 +75,10 @@ or
 to wait forever.
 The default is 1.0.
 .It Fl v , Fl Fl verbose
-Accepted but currently has no effect.
+Print each command on standard error as it is executed.
+This is the command trace that
+.Fl d
+prints, without the other debugging information.
 .El
 .Sh I/O OBJECTS
 The only

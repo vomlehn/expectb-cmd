@@ -122,8 +122,7 @@ fn parse_and_execute<'input>(
     libexpectb::debug!("I/O arguments are {:?}", args);
 
     let io = make_io(app.value_of("IO").unwrap(), args)?;
-    // FIXME: finish this
-    let verbose = 0;
+    let verbose = if app.is_present("VERBOSE") { 1 } else { 0 };
 
     run(Expectb::new(
         max_buffer,
@@ -158,7 +157,7 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .short('n')
              .long("no-execute"))
         .arg(Arg::with_name("MAXBUFFER")
-             .help("Maximum buffer size to use. (integer, default unlimited)")
+             .help("Maximum bytes of unmatched input to hold (integer, default unlimited)")
              .value_name("max-buffer")
              .takes_value(true)
              .short('m')
@@ -176,10 +175,8 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
             .short('t')
             .long("timeout"))
         .arg(Arg::with_name("VERBOSE")
-/*FIXME: enable this
-            .help("Execute verbosely. Repeat for more detailed output")
-             .multiple(true)
-*/
+             .help("Print each command on stderr as it is executed")
+             .takes_value(false)
              .short('v')
              .long("verbose"))
         .arg(Arg::with_name("CMDFILE")

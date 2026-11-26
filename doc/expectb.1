@@ -194,6 +194,40 @@ commands use braces instead.
 Spaces, tabs and newlines separate tokens, and a
 .Ql #
 starts a comment that runs to the end of the line.
+.Ss Syntax
+In this summary, brackets mark something optional,
+.Ql *
+zero or more and
+.Ql +
+one or more.
+In an
+.Ar expect-byte ,
+the second
+.Ar hex
+is a mask: only the bits set in it are compared.
+.\" BEGIN GENERATED SYNTAX: made from parser.lalrpop by "make grammar"; do not edit
+.Bd -literal
+program        ::= command*
+command        ::= "break" ";"
+                 | ( "eprint" | "eprintln" | "print" | "println" ) string+ ";"
+                 | "exit" ( "success" | "failure" ) ";"
+                 | "expect" expect-literal* ";"
+                 | "loop" "{" command* "}"
+                 | "match" "{" try-clause+ [ "otherwise" "{" command* "}" ] "}"
+                 | "send" send-literal+ ";"
+                 | "sleep" number ";"
+expect-literal ::= "[" expect-byte* "]"
+                 | string
+expect-byte    ::= hex [ ":" hex ]
+try-clause     ::= "try" expect-literal* "{" command* "}"
+send-literal   ::= "[" hex* "]"
+                 | string
+string         ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
+hex            ::= one or two hex digits
+number         ::= decimal number, such as 2, 0.5 or 1e-3
+comment        ::= "#" to end of line
+.Ed
+.\" END GENERATED SYNTAX
 .Ss Data
 .Ic send
 and
@@ -385,7 +419,8 @@ command.
 .Sh FUTURE ENHANCEMENTS
 .Bl -bullet
 .It
-Add variables that can be set to either SendExpr or ExpectExpr. This will be:
+Add variables that can be set to either SendExpr or ExpectExpr.
+This will be:
 .br
 set send <var> = <SendExpr>
 .br
@@ -400,8 +435,10 @@ checksum <checksum-type> [<marker-variable>..<marker-variable>] |
 .br
 <SendStr> is like [00 11 22]/"text data"
 .br
-Checksum is used in the location where a checksum is to be inserted. The
-checksum type indicates both algorithm and the number of bytes. When
+Checksum is used in the location where a checksum is to be inserted.
+The
+checksum type indicates both algorithm and the number of bytes.
+When
 computing a checksum that includes a checksum field, the value of that
 field is treated as zero.
 .br
@@ -432,8 +469,10 @@ Egrep-like matching
 .br
 <ExpectExpr> gets an egrep-like syntax. \e(...\e) may look more like
 <marker-variable>(..) where <marker-variable> is then used instead of \e1, \e2,
-etc. A length or a range of lengths is required which matching a variable
-number of bytes, such as x{2,3} in egrep. This is acceptable because protocols
+etc.
+A length or a range of lengths is required which matching a variable
+number of bytes, such as x{2,3} in egrep.
+This is acceptable because protocols
 have to specify maximum sizes anyway.
 .It
 Support of if <expect-expr> { <cmds> } [ else { cmds } ]

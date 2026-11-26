@@ -20,10 +20,13 @@ use nix::sys::time::TimeSpec;
 #[macro_use]
 extern crate lalrpop_util;
 
+use crate::budget::Budget;
 use crate::lexer::Lexer;
+use std::cell::RefCell;
 
 lalrpop_mod!(pub parser); // Synthesized by LALRPOP
 
+mod budget;
 mod lexer;
 mod parser_error;
 mod parsing_error;
@@ -64,8 +67,18 @@ pub enum ExpectbAppError {
     #[error("Invalid --timeout value \"{0}\", must be a positive number of seconds or \"none\"")]
     InvalidTimeout(String),
 
-    #[error("Invalid --max-buffer value \"{0}\", must be an integer")]
+    #[error("Invalid --max-buffer value \"{0}\", must be a positive integer")]
     InvalidMaxBuffer(String),
+
+    #[error(
+        "Invalid --max-match-memory value \"{0}\", must be a number of \
+         bytes, which may end in K or M"
+    )]
+    InvalidMaxMatchMemory(String),
+
+    // The script's matching commands need more memory than allowed
+    #[error("{0}")]
+    MatchMemory(String),
 
     #[error("Unknown I/O type \"{0}\"")]
     UnknownIoType(String),
@@ -77,6 +90,7 @@ pub enum ExpectbAppError {
 // Defaults for command line options
 const DEFAULT_MAX_RETRIES: u32 = 3;
 const DEFAULT_TIMEOUT: f64 = 1.0;
+const DEFAULT_MAX_MATCH_MEMORY: u64 = 64 * 1024;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -239,7 +253,17 @@ fn parse_and_execute(
     let max_buffer = parse_max_buffer(app.value_of("MAXBUFFER"))?;
     let max_retries = parse_max_retries(app.value_of("MAXRETRIES"))?;
     let timeout = parse_timeout(app.value_of("TIMEOUT"))?;
-    let cmds = compile(&input)?;
+    let max_match_memory =
+        parse_max_match_memory(app.value_of("MAXMATCHMEMORY"))?;
+    let verbose = if app.is_present("VERBOSE") { 1 } else { 0 };
+    let (cmds, budget) = compile_with_limit(&input, max_match_memory)?;
+
+    for warning in budget.warnings() {
+        eprintln!("expectb: warning: {}", warning);
+    }
+    if verbose > 0 {
+        eprintln!("expectb: {}", budget.usage_message());
+    }
 
     if app.is_present("NOEXECUTE") {
         return Ok(());
@@ -249,7 +273,6 @@ fn parse_and_execute(
     libexpectb::debug!("I/O arguments are {:?}", args);
 
     let io = make_io(invocation.io, args)?;
-    let verbose = if app.is_present("VERBOSE") { 1 } else { 0 };
 
     run(Expectb::new(
         max_buffer,
@@ -280,11 +303,18 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .short('n')
              .long("no-execute"))
         .arg(Arg::with_name("MAXBUFFER")
-             .help("Maximum bytes of unmatched input to hold (integer, default unlimited)")
+             .help("Size of a read, and of the input buffer (integer, \
+                 default 4096, or 65536 for a datagram socket)")
              .value_name("max-buffer")
              .takes_value(true)
              .short('m')
              .long("max-buffer"))
+        .arg(Arg::with_name("MAXMATCHMEMORY")
+             .help("Most memory expect and match commands may use \
+                 (bytes, may end in K or M, default 64K)")
+             .value_name("max-match-memory")
+             .takes_value(true)
+             .long("max-match-memory"))
         .arg(Arg::with_name("MAXRETRIES")
              .help("Maximum number of retries (integer or \"none\", default 3)")
              .value_name("max-retries")
@@ -327,17 +357,64 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
     app
 }
 
-// Parse the --max-buffer value, an integer. The default is no limit.
+/// Parse the --max-buffer value, the size of a read.
+///
+/// # Arguments
+///
+/// * `value` - The option's value, if given
+///
+/// # Returns
+///
+/// The size, a positive integer, or None for the I/O object's default.
+///
+/// # Errors
+///
+/// Returns `InvalidMaxBuffer` if the value isn't a positive integer.
 fn parse_max_buffer(
     value: Option<&str>,
 ) -> Result<Option<usize>, ExpectbAppError> {
     match value {
         None => Ok(None),
         Some(value) => match value.parse::<usize>() {
-            Ok(max_buffer) => Ok(Some(max_buffer)),
-            Err(_) => Err(ExpectbAppError::InvalidMaxBuffer(value.to_string())),
+            Ok(max_buffer) if max_buffer > 0 => Ok(Some(max_buffer)),
+            _ => Err(ExpectbAppError::InvalidMaxBuffer(value.to_string())),
         },
     }
+}
+
+/// Parse the --max-match-memory value: a number of bytes, which may end
+/// in K (times 1024) or M (times 1024 * 1024).
+///
+/// # Arguments
+///
+/// * `value` - The option's value, if given
+///
+/// # Returns
+///
+/// The number of bytes; the default is 64K.
+///
+/// # Errors
+///
+/// Returns `InvalidMaxMatchMemory` if the value isn't a number of bytes.
+fn parse_max_match_memory(value: Option<&str>) -> Result<u64, ExpectbAppError> {
+    let value = match value {
+        None => return Ok(DEFAULT_MAX_MATCH_MEMORY),
+        Some(value) => value,
+    };
+    let (digits, scale) = match value.strip_suffix(['K', 'k']) {
+        Some(digits) => (digits, 1024),
+        None => match value.strip_suffix(['M', 'm']) {
+            Some(digits) => (digits, 1024 * 1024),
+            None => (value, 1),
+        },
+    };
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|bytes| bytes.checked_mul(scale))
+        .ok_or_else(|| {
+            ExpectbAppError::InvalidMaxMatchMemory(value.to_string())
+        })
 }
 
 // Parse the --max-retries value: an integer or "none" for no limit. The
@@ -383,33 +460,60 @@ fn parse_timeout(
     }
 }
 
-//pub fn compile<'err, 'input, L, T, E>(input: &str)->
-//    Result<Cmds, ExpectbAppError<L, T, E>> {
-pub fn compile<'err, 'inp>(input: &'inp str) -> Result<Cmds, ExpectbAppError> {
+/// Compile a script, with the default limit on the matcher's memory.
+///
+/// # Arguments
+///
+/// * `input` - The text of the script
+///
+/// # Returns
+///
+/// The commands.
+///
+/// # Errors
+///
+/// Returns an error if the script doesn't parse or needs too much memory.
+pub fn compile(input: &str) -> Result<Cmds, ExpectbAppError> {
+    compile_with_limit(input, DEFAULT_MAX_MATCH_MEMORY).map(|(cmds, _)| cmds)
+}
+
+/// Compile a script. The memory each expect and match needs is worked
+/// out as it is parsed, and they are only compiled while the script fits
+/// the limit.
+///
+/// # Arguments
+///
+/// * `input` - The text of the script
+/// * `limit` - The most bytes the matcher may use
+///
+/// # Returns
+///
+/// The commands, and the budget, which holds the memory they need and any
+/// warnings about their patterns.
+///
+/// # Errors
+///
+/// Returns a parse error, or `MatchMemory`, giving the memory the whole
+/// script needs, if that is more than the limit.
+pub fn compile_with_limit(
+    input: &str,
+    limit: u64,
+) -> Result<(Cmds, Budget), ExpectbAppError> {
     let lexer = Lexer::new(&input);
+    let budget = RefCell::new(Budget::new(limit));
 
     let parser = parser::ProgramParser::new();
-    let p = parser.parse(lexer);
+    let cmds = match parser.parse(&budget, lexer) {
+        Err(e) => return Err(ExpectbAppError::ParseError(e.to_string())),
+        Ok(Err(e)) => return Err(ExpectbAppError::ParserError(e)),
+        Ok(Ok(cmds)) => cmds,
+    };
 
-    match p {
-        Err(e) => Err(ExpectbAppError::ParseError(e.to_string())),
-        //Err(_) => Err(ExpectbAppError::DummyError),
-        Ok(o) => match o {
-            Err(e) => Err(ExpectbAppError::ParserError(e)),
-            Ok(o) => Ok(o),
-        },
+    let budget = budget.into_inner();
+    if !budget.fits() {
+        return Err(ExpectbAppError::MatchMemory(budget.over_message()));
     }
-    //    return Err(ExpectbAppError::DummyError)
-    /*
-    //    let mut errors = ErrorRecoveryType::new();
-        match parser.parse(lexer) {
-            Err(e) => Err(ExpectbAppError::ParseError(e)),
-            Ok(o) => match o {
-                Err(e) => Err(ExpectbAppError::ParserError(e)),
-                Ok(o) => Ok(o),
-            }
-        }
-    */
+    Ok((cmds, budget))
 }
 
 // This parses off the I/O type and an associated specifiers
@@ -1630,5 +1734,246 @@ mod tests {
             }
             Err(e) => panic!("unexpected error {}", e),
         }
+    }
+
+    /// Compile input that should fail, and give the parse error message.
+    ///
+    /// # Arguments
+    ///
+    /// * `input` - The script
+    ///
+    /// # Returns
+    ///
+    /// The message.
+    fn parse_error(input: &str) -> String {
+        match compile(input) {
+            Ok(cmds) => {
+                panic!("expected an error from {:?}, got {}", input, cmds)
+            }
+            Err(ExpectbAppError::ParseError(msg)) => msg,
+            Err(e) => panic!("unexpected error {}", e),
+        }
+    }
+
+    #[test]
+    fn test_compile_operators_round_trip() {
+        let script = "expect [02] ( \"ok\" | [e0:f0] ) .{2} [03]; \
+            match { try [10:f0] .*? [0d 0a] { break; } \
+            try \"ERR\" [30-39]+ { break; } \
+            try [01]{2} { break; } try [01]{2,}? ( . . )* [ff]{0,3} { break; } }";
+        let displayed = compile_to_string(script);
+        assert_eq!(
+            displayed,
+            "expect [02] ( [6f 6b] | [e0:f0] ) .{2} [03]; \
+            match { try [10:f0] .*? [0d 0a] { break; } \
+            try [45 52 52] [30-39]+ { break; } \
+            try [01]{2} { break; } try [01]{2,}? ( . . )* [ff]{0,3} { break; } }"
+        );
+        assert_eq!(compile_to_string(&displayed), displayed);
+    }
+
+    #[test]
+    fn test_compile_quantifier_tokens() {
+        assert_eq!(
+            compile_to_string("expect .* .+ .? .*? .+? .?? .{3}?;"),
+            "expect .* .+ .? .*? .+? .?? .{3}?;"
+        );
+        // {0,} and {1,} are * and +
+        assert_eq!(compile_to_string("expect .{0,} .{1,};"), "expect .* .+;");
+    }
+
+    #[test]
+    fn test_compile_repeat_beside_block() {
+        // {2} repeats and { starts the block, with or without spaces
+        assert_eq!(
+            compile_to_string(
+                "match { try [01]{2}{ break; } try [02] {3} { break; } }"
+            ),
+            "match { try [01]{2} { break; } try [02]{3} { break; } }"
+        );
+    }
+
+    #[test]
+    fn test_compile_dot_and_numbers() {
+        assert_eq!(compile_to_string("sleep .5;"), "sleep 0.5;");
+        assert_eq!(compile_to_string("sleep +1;"), "sleep 1;");
+        assert_eq!(compile_to_string("expect ..;"), "expect . .;");
+    }
+
+    #[test]
+    fn test_compile_empty_alternatives() {
+        assert!(parse_error("expect \"a\" |;").contains("Empty alternative"));
+        assert!(parse_error("expect | \"a\";").contains("Empty alternative"));
+        let msg = parse_error("expect ( \"a\" | | \"b\" );");
+        assert!(
+            msg.contains("Line 1: column 14: Empty alternative"),
+            "{}",
+            msg
+        );
+        assert!(parse_error("expect ( );").contains("Empty parentheses"));
+        // A wholly empty pattern, and an explicit empty hex string, are fine
+        assert_eq!(compile_to_string("expect;"), "expect [];");
+        assert_eq!(
+            compile_to_string("expect ( [] | \"a\" );"),
+            "expect ( [] | [61] );"
+        );
+    }
+
+    #[test]
+    fn test_compile_invalid_repeats_and_ranges() {
+        assert!(parse_error("expect .{3,2};")
+            .contains("Invalid repetition \"{3,2}\""));
+        assert!(parse_error("expect .{99999999999};")
+            .contains("Invalid repetition"));
+        assert!(
+            parse_error("expect [39-30];").contains("Invalid byte range 39-30")
+        );
+        assert!(parse_error("send [30-39];").contains("Unrecognized token"));
+    }
+
+    #[test]
+    fn test_execute_lazy_scan() {
+        let script = "expect .*? [0d 0a]; expect \"next\";";
+        let r = run(script, vec![Some(b"junk\r\nne"), Some(b"xt")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+    }
+
+    #[test]
+    fn test_execute_match_alternation() {
+        let script = "loop { match { \
+            try \"ERR\" [30-39]+ { send [ee]; } \
+            try ( \"ok\" | \"OK\" ) { send [aa]; } \
+            otherwise { break; } } }";
+        let r = run(script, vec![Some(b"OKERR42okERR7x")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa, 0xee, 0xaa, 0xee]);
+    }
+
+    #[test]
+    fn test_execute_match_discards_examined() {
+        // [01] wins, but 01 02 are both consumed; 05 is left
+        let script = "match { try [01] { send [aa]; } \
+            try [01 02 03] { send [bb]; } } expect [05];";
+        let r = run(script, vec![Some(&[1, 2, 5])]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+    }
+
+    #[test]
+    fn test_parse_max_match_memory() {
+        use super::parse_max_match_memory;
+        assert_eq!(parse_max_match_memory(None).unwrap(), 65536);
+        assert_eq!(parse_max_match_memory(Some("100")).unwrap(), 100);
+        assert_eq!(parse_max_match_memory(Some("345K")).unwrap(), 345 * 1024);
+        assert_eq!(parse_max_match_memory(Some("2m")).unwrap(), 2 << 20);
+        for bad in ["", "K", "1.5M", "-1", "99999999999999999999"] {
+            assert!(
+                matches!(
+                    parse_max_match_memory(Some(bad)),
+                    Err(ExpectbAppError::InvalidMaxMatchMemory(_))
+                ),
+                "{:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_max_buffer_zero_invalid() {
+        let result = run_cmdline(
+            &["-m", "0", "cmdfile", "socket", "127.0.0.1:1"],
+            "send \"x\";",
+        );
+        assert!(
+            matches!(result, Err(ExpectbAppError::InvalidMaxBuffer(_))),
+            "{:?}",
+            result
+        );
+    }
+
+    #[test]
+    fn test_match_memory_limit() {
+        // Too much: the error gives the whole script's needs, though the
+        // first command alone is over the limit
+        let script = "expect .{10000};\nexpect .{20000};";
+        match super::compile_with_limit(script, 64 * 1024) {
+            Err(ExpectbAppError::MatchMemory(msg)) => {
+                // 30002 * 12 + 20001 * 24 + 4 + 16 + 256
+                assert_eq!(
+                    msg,
+                    "matching needs 840324 bytes, more than \
+                     --max-match-memory 65536; the largest command is \
+                     the expect at line 2, with 20001 instructions"
+                );
+            }
+            Err(e) => panic!("unexpected error {}", e),
+            Ok(_) => panic!("expected an error"),
+        }
+        // Raising the limit to exactly that is enough
+        let (_, budget) = super::compile_with_limit(script, 840324).unwrap();
+        assert_eq!(budget.bytes(), 840324);
+    }
+
+    #[test]
+    fn test_match_memory_typo_is_cheap() {
+        // Would be about 4G instructions if compiled
+        let script = "expect .{4000000000};";
+        assert!(matches!(
+            super::compile_with_limit(script, 64 * 1024),
+            Err(ExpectbAppError::MatchMemory(_))
+        ));
+    }
+
+    #[test]
+    fn test_match_memory_examples() {
+        // The three examples in docs/matching.md
+        let mask_sock =
+            include_str!("../../examples/mask-sock/mask-sock.expectb");
+        let (_, budget) =
+            super::compile_with_limit(mask_sock, 64 * 1024).unwrap();
+        assert_eq!(budget.bytes(), 592);
+
+        let mut smtp = String::new();
+        for _ in 0..20 {
+            smtp.push_str("expect \"220 \" .*? [0d 0a];\n");
+        }
+        for _ in 0..5 {
+            smtp.push_str(
+                "match { try \"250\" .*? [0d 0a] { break; } \
+                 try \"4\" [30-39]{2} .*? [0d 0a] { break; } \
+                 try \"5\" [30-39]{2} .*? [0d 0a] { break; } }\n",
+            );
+        }
+        let (_, budget) = super::compile_with_limit(&smtp, 64 * 1024).unwrap();
+        assert_eq!(budget.bytes(), 4976);
+
+        let mut frames = String::from("match {\n");
+        for n in 0..8 {
+            frames.push_str(&format!(
+                "try [1a cf fc 1d] [{:02x}] .{{1019}} {{ break; }}\n",
+                n
+            ));
+        }
+        frames.push_str("}\n");
+        for _ in 0..10 {
+            frames.push_str("expect [1a cf fc 1d] [00] .{1019};\n");
+        }
+        assert!(matches!(
+            super::compile_with_limit(&frames, 64 * 1024),
+            Err(ExpectbAppError::MatchMemory(_))
+        ));
+        let (_, budget) = super::compile_with_limit(&frames, 1 << 20).unwrap();
+        assert_eq!(budget.bytes(), 418588);
+    }
+
+    #[test]
+    fn test_cut_short_warning() {
+        let script = "expect .* [0d 0a];\nexpect .*? [0d 0a];\n\
+            expect [30-39]*;\nexpect ( [00-7f] | [80-ff] ){2,};";
+        let (_, budget) = super::compile_with_limit(script, 64 * 1024).unwrap();
+        let warnings = budget.warnings();
+        assert_eq!(warnings.len(), 2, "{:?}", warnings);
+        assert!(warnings[0].starts_with("line 1: the pattern .* [0d 0a] "));
+        assert!(warnings[1].starts_with("line 4: "));
     }
 }

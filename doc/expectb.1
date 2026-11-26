@@ -1,6 +1,6 @@
 .\" This is the man page for the expectb command
 .\" This document uses mdoc macros for formatting
-.Dd October 17, 2026
+.Dd November 25, 2026
 .Dt EXPECTB 1
 .Os Linux
 .Sh NAME
@@ -10,6 +10,7 @@
 .Nm
 .Op Fl dhnv
 .Op Fl m Ar max-buffer
+.Op Fl Fl max-match-memory Ns = Ns Ar size
 .Op Fl r Ar max-retries
 .Op Fl t Ar timeout
 .Op Fl c Ar commands ...
@@ -86,11 +87,29 @@ or from standard input if it is
 .It Fl h , Fl Fl help
 Print a help message and exit.
 .It Fl m Ar max-buffer , Fl Fl max-buffer Ns = Ns Ar max-buffer
-Maximum number of bytes of input that has been read but not yet matched.
-If a read makes the unmatched input grow past this,
+The size of a read in bytes, which is also the size of the input buffer.
+The default depends on the I/O object: 4096 for a stream socket, and
+65536 for a datagram socket, which is enough for any UDP datagram.
+A datagram longer than this is cut short, and
 .Nm
-reports an error and exits with a failure status.
-The default is no limit.
+prints a warning giving the size needed to receive it whole.
+.It Fl Fl max-match-memory Ns = Ns Ar size
+The most memory, in bytes, that the
+.Ic expect
+and
+.Ic match
+commands may use for matching.
+.Ar size
+may end in
+.Ql K
+(times 1024) or
+.Ql M
+(times 1048576).
+The default is 64K.
+See
+.Sx Memory
+under
+.Sx MATCHING .
 .It Fl n , Fl Fl no-execute
 Parse the script and report any errors, but don't execute it or create
 the I/O object.
@@ -115,7 +134,8 @@ or
 to wait forever.
 The default is 1.0.
 .It Fl v , Fl Fl verbose
-Print each command on standard error as it is executed.
+Print on standard error how much memory matching uses, once the script
+is parsed, and each command as it is executed.
 This is the command trace that
 .Fl d
 prints, without the other debugging information.
@@ -199,40 +219,45 @@ In this summary, brackets mark something optional,
 .Ql *
 zero or more and
 .Ql +
-one or more.
-In an
-.Ar expect-byte ,
-the second
-.Ar hex
-is a mask: only the bits set in it are compared.
+one or more; a quoted symbol, such as
+.Ql \(dq*\(dq ,
+stands for itself.
+An
+.Ar expect-expr
+is a pattern, described under
+.Sx MATCHING .
 .\" BEGIN GENERATED SYNTAX: made from parser.lalrpop by "make grammar"; do not edit
 .Bd -literal
-program        ::= command*
-command        ::= "break" ";"
-                 | ( "eprint" | "eprintln" | "print" | "println" ) string+ ";"
-                 | "exit" ( "success" | "failure" ) ";"
-                 | "expect" expect-literal* ";"
-                 | "loop" "{" command* "}"
-                 | "match" "{" try-clause+ [ "otherwise" "{" command* "}" ] "}"
-                 | "send" send-literal+ ";"
-                 | "sleep" number ";"
-expect-literal ::= "[" expect-byte* "]"
-                 | string
-expect-byte    ::= hex [ ":" hex ]
-try-clause     ::= "try" expect-literal* "{" command* "}"
-send-literal   ::= "[" hex* "]"
-                 | string
-string         ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
-hex            ::= one or two hex digits
-number         ::= decimal number, such as 2, 0.5 or 1e-3
-comment        ::= "#" to end of line
+program      ::= command*
+command      ::= "break" ";"
+               | ( "eprint" | "eprintln" | "print" | "println" ) string+ ";"
+               | "exit" ( "success" | "failure" ) ";"
+               | "expect" expect-expr ";"
+               | "loop" "{" command* "}"
+               | "match" "{" try-clause+ [ "otherwise" "{" command* "}" ] "}"
+               | "send" send-literal+ ";"
+               | "sleep" number ";"
+expect-expr  ::= quantified* [ ( "|" quantified* )+ ]
+quantified   ::= atom [ "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat ]
+atom         ::= "[" expect-byte* "]"
+               | string | "."
+               | "(" expect-expr ")"
+expect-byte  ::= hex [ ":" hex ]
+               | hex "-" hex
+try-clause   ::= "try" expect-expr "{" command* "}"
+send-literal ::= "[" hex* "]"
+               | string
+string       ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
+hex          ::= one or two hex digits
+number       ::= decimal number, such as 2, 0.5 or 1e-3
+repeat       ::= "{" n [ "," [ m ] ] "}", with no spaces
+lazy-repeat  ::= repeat "?", with no space
+comment      ::= "#" to end of line
 .Ed
 .\" END GENERATED SYNTAX
 .Ss Data
 .Ic send
-and
-.Ic expect
-take one or more pieces of data, which are joined together.
+takes one or more pieces of data, which are joined together.
 Each piece is either a list of hex bytes in square brackets, or a text
 string in double quotes:
 .Bd -literal -offset indent
@@ -252,61 +277,40 @@ There is no way to put a double quote in a text string; use
 .Ql [22]
 instead.
 .Pp
-In
 .Ic expect
 and
-.Ic try ,
-a hex byte may be followed by a colon and a mask, as in
-.Ql 41:f0 .
-The input byte and the expected byte are both ANDed with the mask before
-they are compared, so
-.Ql 41:f0
-matches any byte from 40 to 4f.
-The default mask is ff, which compares all bits.
-.Ss Input
-Input is read as needed and kept until it is matched.
-An
-.Ic expect
-or
 .Ic try
-always compares against the start of the unmatched input, and a
-successful match consumes only the bytes it matched; anything after them
-is left for the next command.
-.Pp
-While waiting for input, an
-.Ic expect
-or
-.Ic match
-command gives up when its timeout
-.Pq Fl t
-expires, when it has issued its maximum number of reads
-.Pq Fl r ,
-or when the input ends.
+take a pattern, built from the same pieces; see
+.Sx MATCHING .
 .Ss Commands
 .Bl -tag -width Ds
 .It Ic send Ar data ;
 Send
 .Ar data .
-.It Ic expect Ar data ;
+.It Ic expect Ar pattern ;
 Wait for input that matches
-.Ar data
-and consume it.
-If the input doesn't match, or doesn't arrive before giving up,
+.Ar pattern
+and consume it; see
+.Sx MATCHING .
+If the input doesn't match, or doesn't arrive before the command is cut
+short,
 .Nm
-prints an error showing the expected and received bytes and exits with a
-failure status.
-.It Ic match No { Ic try Ar data No { Ar commands No } ... Oo Ic otherwise No { Ar commands No } Oc }
-Wait until each
-.Ic try
-has either matched the input or can no longer match, then consume the
-input matched by the longest match and execute that
+prints an error showing the pattern and the last bytes looked at, up to
+256 of them, and exits with a failure status.
+.It Ic match No { Ic try Ar pattern No { Ar commands No } ... Oo Ic otherwise No { Ar commands No } Oc }
+Wait until every
 .Ic try Ns 's
-commands.
+pattern has matched or failed, or the command is cut short, then
+execute the commands of the
+.Ic try
+with the longest match.
 If two matches are the same length, the first wins.
 If nothing matches, execute the
 .Ic otherwise
 commands, or continue with the next command if there is no
 .Ic otherwise .
+.Sx MATCHING
+says which input is consumed.
 .It Ic loop No { Ar commands No }
 Execute
 .Ar commands
@@ -345,6 +349,227 @@ or include a fraction such as
 .Ql 0.5 .
 It must not be negative.
 .El
+.Sh MATCHING
+.Ic expect
+and each
+.Ic try
+of a
+.Ic match
+take a pattern, written with the operators of
+.Xr grep 1 Ns 's
+extended regular expressions between pieces of data.
+.Ss Patterns
+The atoms of a pattern are:
+.Bl -tag -width Ds
+.It Ic \&[ Ns Ar bytes Ns Ic \&]
+A hex string: a sequence of bytes, each written as one of
+.Bl -tag -width "hh:mm" -compact
+.It Ar hh
+exactly the byte
+.Ar hh ;
+.It Ar hh : Ns Ar mm
+a byte that equals
+.Ar hh
+in the bits set in the mask
+.Ar mm ,
+so
+.Ql 41:f0
+matches any byte from 40 to 4f, and
+.Ql 00:00
+matches any byte;
+.It Ar lo Ns - Ns Ar hi
+a byte from
+.Ar lo
+to
+.Ar hi ,
+as in
+.Ql 30-39
+for an ASCII digit.
+.El
+.It Qq Ar text
+A text string, as in
+.Ic send .
+.It Ic \&.
+Any one byte.
+.It Ic \&( Ar pattern Ic \&)
+A pattern in parentheses.
+.El
+.Pp
+Atoms written one after another match one after another.
+.Ar a Ic \(ba Ar b
+matches either
+.Ar a
+or
+.Ar b .
+Each atom may be followed by a quantifier:
+.Bl -tag -width "{n,m}" -compact -offset indent
+.It Ic *
+zero or more times
+.It Ic +
+one or more times
+.It Ic \&?
+zero times or once
+.It Ic {n}
+exactly
+.Ar n
+times
+.It Ic {n,}
+at least
+.Ar n
+times
+.It Ic {n,m}
+from
+.Ar n
+to
+.Ar m
+times
+.El
+.Pp
+A
+.Ic {
+directly followed by a digit is a quantifier; with anything else after
+it, it starts a block, so
+.Ql try [01]{2} { ... }
+needs no space.
+.Pp
+Unlike
+.Xr grep 1 ,
+a quantifier applies to the whole atom before it, which may be a whole
+string:
+.Ql \(dqab\(dq*
+repeats
+.Ql ab ,
+and
+.Ql [01 02]{3}
+repeats the pair.
+There are no bracket expressions, since
+.Ql \&[
+starts a hex string; use a range, a mask or an alternation such as
+.Ql \&( [30-39] | [41-46] \&) .
+There are no anchors and no back-references.
+An empty alternative, as in
+.Ql \&( \(dqa\(dq | \&) ,
+is an error; write
+.Ql \(dqa\(dq\&?
+instead.
+.Ss How a pattern matches
+A pattern always matches from the start of the input not yet consumed.
+To search for something, put
+.Ql .*\&?
+in front of it.
+.Pp
+Within one pattern, an earlier alternative is preferred to a later one,
+and a quantifier is greedy: it prefers to match as many times as it
+can.
+Adding
+.Ql \&?
+to a quantifier, as in
+.Ql *? ,
+.Ql +? ,
+.Ql ??
+or
+.Ql {n,m}\&? ,
+makes it lazy: it prefers to match as few times as will do.
+The preferred way of matching wins, even if another is longer, so
+.Ql \&( \(dqa\(dq | \(dqab\(dq \&)
+given
+.Ql ab
+matches just
+.Ql a .
+.Pp
+Input is matched a byte at a time as it arrives, and a pattern is
+decided once no way of matching it can go on: either it has matched,
+or it has failed.
+So
+.Ql .*? [0d 0a]
+is decided at the first CR LF.
+A greedy
+.Ql .*
+can always take one more byte, so a pattern containing it is only
+decided when the command is cut short, and it then matches as far as the
+last place it could;
+.Nm
+warns about such patterns when it parses the script.
+.Pp
+A
+.Ic match
+is decided when every
+.Ic try Ns 's
+pattern is decided, and the
+.Ic try
+with the longest match wins, the first if two are the same length.
+.Ss What is consumed
+When an
+.Ic expect
+or
+.Ic match
+is decided, it consumes every byte that some pattern was still matching
+when it looked at it, including bytes after the winning match that
+another
+.Ic try ,
+or a longer way of matching, went on to look at.
+The byte on which every pattern failed is not consumed, and is the first
+byte the next command sees.
+For example, given
+.Bd -literal -offset indent
+match {
+    try [01] { ... }
+    try [01 02 03] { ... }
+}
+.Ed
+.Pp
+and the input
+.Ql 01 02 05 ,
+the first
+.Ic try
+wins, but both
+.Ql 01
+and
+.Ql 02
+are consumed, and
+.Ql 05
+is left for the next command.
+.Pp
+Because of this, unmatched input never builds up: the input buffer only
+holds the rest of the latest read.
+.Ss Cut short
+While waiting for input, an
+.Ic expect
+or
+.Ic match
+command is cut short when its timeout
+.Pq Fl t
+expires, when it has issued its maximum number of reads
+.Pq Fl r ,
+or when the input ends.
+A pattern that has matched by then counts as matched; the bytes looked
+at are consumed.
+.Ss Memory
+The memory matching needs is fixed when the script is parsed, and is
+allocated before it runs.
+It comes to about 12 bytes for each byte position, operator and
+.Ic try
+in the script's patterns, plus 24 bytes for each of those in the largest
+single
+.Ic expect
+or
+.Ic match ,
+plus a few hundred bytes.
+A counted repetition costs one copy of what it repeats for each count,
+so
+.Ql .{1000}
+is 1000 positions.
+.Pp
+A script that needs more than
+.Fl Fl max-match-memory
+is rejected before it runs, with an error giving the amount the whole
+script needs and its largest command, so the limit can be raised to fit.
+With
+.Fl v ,
+.Nm
+reports how much a script uses, so the limit can be lowered;
+.Fl nv
+does this without running the script.
 .Sh EXIT STATUS
 .Nm
 exits with 0 if the script ran to completion, ended with
@@ -397,6 +622,16 @@ Expect two bytes, the first with its top bit set and the second anywhere
 from a0 to af:
 .Bd -literal -offset indent
 expect [80:80 a0:f0];
+.Ed
+.Pp
+Skip a banner line, then expect
+.Dq OK
+or
+.Dq ok ,
+a space and a three-digit status, and the rest of the line:
+.Bd -literal -offset indent
+expect .*? [0d 0a];
+expect ( "OK" | "ok" ) " " [30-39]{3} .*? [0d 0a];
 .Ed
 .Pp
 The
@@ -465,15 +700,15 @@ field, the actual bytes received are used in the computation.
 checksum <type> [<marker-variable>..<marker-variable>] interpolates the checksum
 of the given type computed between the two <byte-positions>s.
 .It
-Egrep-like matching
+Captures in patterns
 .br
-<ExpectExpr> gets an egrep-like syntax. \e(...\e) may look more like
-<marker-variable>(..) where <marker-variable> is then used instead of \e1, \e2,
-etc.
-A length or a range of lengths is required which matching a variable
-number of bytes, such as x{2,3} in egrep.
-This is acceptable because protocols
-have to specify maximum sizes anyway.
+A group such as <marker-variable>(..) saves what it matched, to be
+printed or sent later.
+Its longest possible match must be known when the script is parsed, as
+with x{2,3}, so that its storage can be allocated before the script
+runs.
+This is acceptable because protocols have to specify maximum sizes
+anyway.
 .It
 Support of if <expect-expr> { <cmds> } [ else { cmds } ]
 .br

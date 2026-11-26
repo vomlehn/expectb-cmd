@@ -29,9 +29,12 @@ impl<'input> From<LexerItem<'input>> for ParserItem<'input> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tok<'input> {
+    Bar(&'input str),
     Break(&'input str),
     Colon(&'input str),
     Comment(&'input str),
+    Dash(&'input str),
+    Dot(&'input str),
     Eprint(&'input str),
     Eprintln(&'input str),
     Exit(&'input str),
@@ -44,16 +47,26 @@ pub enum Tok<'input> {
     Integer(&'input str),
     LBrace(&'input str),
     Loop(&'input str),
+    LParen(&'input str),
     Match(&'input str),
     Float(&'input str),
     Otherwise(&'input str),
+    Plus(&'input str),
+    PlusLazy(&'input str),
     Print(&'input str),
     Println(&'input str),
+    Question(&'input str),
+    QuestionLazy(&'input str),
     RBracket(&'input str),
     RBrace(&'input str),
+    Repeat(&'input str),
+    RepeatLazy(&'input str),
+    RParen(&'input str),
     Semicolon(&'input str),
     Send(&'input str),
     Sleep(&'input str),
+    Star(&'input str),
+    StarLazy(&'input str),
     TextString(&'input str),
     Try(&'input str),
     Invalid(LexicalError<'input>),
@@ -75,6 +88,50 @@ impl<'input> Tok<'input> {
             _ => {
                 panic!("internal error: hex_byte_value() called on {:?}", self)
             }
+        }
+    }
+
+    /// Give the bounds of a Repeat or RepeatLazy token: `{n}`, `{n,}` or
+    /// `{n,m}`, perhaps followed by `?`.
+    ///
+    /// # Arguments
+    ///
+    /// * `loc` - The location of the token, for reporting errors
+    ///
+    /// # Returns
+    ///
+    /// The fewest and the most repetitions, None for no limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidRepeat` if a number is too big for 32 bits or the
+    /// first is more than the second.
+    pub fn repeat_bounds(
+        &self,
+        loc: TokLoc<'input>,
+    ) -> Result<(u32, Option<u32>), LexicalError<'input>> {
+        let token = match self {
+            Tok::Repeat(token) | Tok::RepeatLazy(token) => *token,
+            _ => panic!("internal error: repeat_bounds() called on {:?}", self),
+        };
+        let invalid = || LexicalError::InvalidRepeat(token, loc);
+        let inner = token
+            .trim_end_matches('?')
+            .trim_start_matches('{')
+            .trim_end_matches('}');
+        let number = |text: &str| text.parse::<u32>().map_err(|_| invalid());
+
+        let (min, max) = match inner.split_once(',') {
+            None => {
+                let n = number(inner)?;
+                (n, Some(n))
+            }
+            Some((min, "")) => (number(min)?, None),
+            Some((min, max)) => (number(min)?, Some(number(max)?)),
+        };
+        match max {
+            Some(max) if max < min => Err(invalid()),
+            _ => Ok((min, max)),
         }
     }
 
@@ -116,9 +173,12 @@ impl<'input> Tok<'input> {
 impl<'input> fmt::Display for Tok<'input> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Tok::Break(token)
+            Tok::Bar(token)
+            | Tok::Break(token)
             | Tok::Colon(token)
             | Tok::Comment(token)
+            | Tok::Dash(token)
+            | Tok::Dot(token)
             | Tok::Eprint(token)
             | Tok::Eprintln(token)
             | Tok::Exit(token)
@@ -130,16 +190,26 @@ impl<'input> fmt::Display for Tok<'input> {
             | Tok::Id(token)
             | Tok::LBrace(token)
             | Tok::Loop(token)
+            | Tok::LParen(token)
             | Tok::Match(token)
             | Tok::Float(token)
             | Tok::Otherwise(token)
+            | Tok::Plus(token)
+            | Tok::PlusLazy(token)
             | Tok::Print(token)
             | Tok::Println(token)
+            | Tok::Question(token)
+            | Tok::QuestionLazy(token)
             | Tok::RBracket(token)
             | Tok::RBrace(token)
+            | Tok::Repeat(token)
+            | Tok::RepeatLazy(token)
+            | Tok::RParen(token)
             | Tok::Semicolon(token)
             | Tok::Send(token)
             | Tok::Sleep(token)
+            | Tok::Star(token)
+            | Tok::StarLazy(token)
             | Tok::TextString(token)
             | Tok::Try(token)
             | Tok::Integer(token) => write!(f, "{}", token),
@@ -169,6 +239,20 @@ pub enum LexicalError<'input> {
     InvalidEscape(&'input str, TokLoc<'input>),
     #[error("{1}Invalid sleep time \"{0}\", must be a number of seconds that is not negative")]
     InvalidSleepTime(&'input str, TokLoc<'input>),
+    #[error(
+        "{1}Invalid repetition \"{0}\", must be {{n}}, {{n,}} or {{n,m}} \
+         with n no more than m, each less than 2^32"
+    )]
+    InvalidRepeat(&'input str, TokLoc<'input>),
+    #[error(
+        "{2}Invalid byte range {0:02x}-{1:02x}, the first byte must be no \
+         more than the second"
+    )]
+    InvalidRange(u8, u8, TokLoc<'input>),
+    #[error("{0}Empty alternative; write ( a )? rather than ( a | )")]
+    EmptyAlternative(TokLoc<'input>),
+    #[error("{0}Empty parentheses")]
+    EmptyGroup(TokLoc<'input>),
 }
 
 /* FIXME: remove this
@@ -225,6 +309,17 @@ impl<'input> TokLoc<'input> {
             col: 1,
             input: input,
         }
+    }
+}
+
+impl<'input> TokLoc<'input> {
+    /// Give the line the location is on.
+    ///
+    /// # Returns
+    ///
+    /// The line number, starting at 1.
+    pub fn lineno(&self) -> usize {
+        self.lineno
     }
 }
 
@@ -380,6 +475,115 @@ impl<'input> Lexer<'input> {
         self.start();
         self.cur_char(); // Move cur_loc past the token
         (self.token(), self.tok_loc())
+    }
+
+    /// Give the token string and location of a token whose first
+    /// character was just read by next_char(), and which may have a second
+    /// character, such as `*` and `*?`.
+    ///
+    /// # Arguments
+    ///
+    /// * `second` - The character that may follow
+    ///
+    /// # Returns
+    ///
+    /// The token string, its location and true if it has the second
+    /// character.
+    fn maybe_two_char_token(
+        &mut self,
+        second: char,
+    ) -> (&'input str, TokLoc<'input>, bool) {
+        self.start();
+        self.maybe_two_char_token_started(second)
+    }
+
+    /// Like maybe_two_char_token(), when start() has already been called
+    /// on the first character.
+    ///
+    /// # Arguments
+    ///
+    /// * `second` - The character that may follow
+    ///
+    /// # Returns
+    ///
+    /// The token string, its location and true if it has the second
+    /// character.
+    fn maybe_two_char_token_started(
+        &mut self,
+        second: char,
+    ) -> (&'input str, TokLoc<'input>, bool) {
+        let both = self.cur_char() == Some(second);
+        if both {
+            self.discard_char();
+            self.cur_char(); // Move cur_loc past the token
+        }
+        (self.token(), self.tok_loc(), both)
+    }
+
+    /// Make a token from the result of maybe_two_char_token().
+    ///
+    /// # Arguments
+    ///
+    /// * `parts` - The token string, location and whether it has the
+    ///             second character
+    /// * `one`   - Makes the token without the second character
+    /// * `two`   - Makes the token with it
+    ///
+    /// # Returns
+    ///
+    /// The token, ready for the parser.
+    fn one_or_two(
+        parts: (&'input str, TokLoc<'input>, bool),
+        one: fn(&'input str) -> Tok<'input>,
+        two: fn(&'input str) -> Tok<'input>,
+    ) -> ParserItem<'input> {
+        let (token, tok_loc, both) = parts;
+        let tok = match both {
+            false => one(token),
+            true => two(token),
+        };
+        ParserItem::from(LexerItem {
+            res: Ok((tok, tok_loc)),
+        })
+    }
+
+    /// Discard a run of decimal digits, if any.
+    fn skip_digits(&mut self) {
+        while let Some('0'..='9') = self.cur_char() {
+            self.discard_char();
+        }
+    }
+
+    /// Parse a repetition count: `{n}`, `{n,}` or `{n,m}`, perhaps followed
+    /// by `?` to make it lazy. The `{` has been read and start() called on
+    /// it, and the current character is a digit. The parser checks the
+    /// numbers.
+    ///
+    /// # Returns
+    ///
+    /// A Repeat or RepeatLazy token, or an error.
+    fn repeat(&mut self) -> LexerItem<'input> {
+        self.skip_digits();
+        if self.cur_char() == Some(',') {
+            self.discard_char();
+            self.skip_digits();
+        }
+        if self.cur_char() != Some('}') {
+            return self.invalid();
+        }
+        self.discard_char();
+        let lazy = self.cur_char() == Some('?');
+        if lazy {
+            self.discard_char();
+            self.cur_char(); // Move cur_loc past the token
+        }
+        let tok = match lazy {
+            false => Tok::Repeat(self.token()),
+            true => Tok::RepeatLazy(self.token()),
+        };
+        LexerItem {
+            res: Ok((tok, self.tok_loc())),
+        }
     }
 
     fn comment(&mut self) {
@@ -666,6 +870,12 @@ impl<'input> Lexer<'input> {
                         res: Ok((Tok::Colon(token), tok_loc)),
                     }));
                 }
+                Some('-') => {
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::Dash(token), tok_loc)),
+                    }));
+                }
                 Some(']') => {
                     self.in_hex = false;
                     let (token, tok_loc) = self.single_char_token();
@@ -760,10 +970,75 @@ impl<'input> Iterator for Lexer<'input> {
                         res: Ok((Tok::Semicolon(token), tok_loc)),
                     }));
                 }
+                // A { followed by a digit is a repetition count, and
+                // otherwise starts a block
                 Some('{') => {
+                    self.start();
+                    if let Some('0'..='9') = self.cur_char() {
+                        return Some(ParserItem::from(self.repeat()));
+                    }
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::LBrace(self.token()), self.tok_loc())),
+                    }));
+                }
+                Some('(') => {
                     let (token, tok_loc) = self.single_char_token();
                     return Some(ParserItem::from(LexerItem {
-                        res: Ok((Tok::LBrace(token), tok_loc)),
+                        res: Ok((Tok::LParen(token), tok_loc)),
+                    }));
+                }
+                Some(')') => {
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::RParen(token), tok_loc)),
+                    }));
+                }
+                Some('|') => {
+                    let (token, tok_loc) = self.single_char_token();
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::Bar(token), tok_loc)),
+                    }));
+                }
+                Some('*') => {
+                    let parts = self.maybe_two_char_token('?');
+                    return Some(Self::one_or_two(
+                        parts,
+                        Tok::Star,
+                        Tok::StarLazy,
+                    ));
+                }
+                Some('?') => {
+                    let parts = self.maybe_two_char_token('?');
+                    return Some(Self::one_or_two(
+                        parts,
+                        Tok::Question,
+                        Tok::QuestionLazy,
+                    ));
+                }
+                // A + or . followed by a digit (or, for +, a .) starts a
+                // number, and otherwise is an operator
+                Some('+') => {
+                    self.start();
+                    match self.cur_char() {
+                        Some('0'..='9') | Some('.') => {
+                            return Some(ParserItem::from(self.number_sign()))
+                        }
+                        _ => {}
+                    }
+                    let parts = self.maybe_two_char_token_started('?');
+                    return Some(Self::one_or_two(
+                        parts,
+                        Tok::Plus,
+                        Tok::PlusLazy,
+                    ));
+                }
+                Some('.') => {
+                    self.start();
+                    if let Some('0'..='9') = self.cur_char() {
+                        return Some(ParserItem::from(self.number_dot()));
+                    }
+                    return Some(ParserItem::from(LexerItem {
+                        res: Ok((Tok::Dot(self.token()), self.tok_loc())),
                     }));
                 }
                 Some('}') => {
@@ -791,7 +1066,7 @@ impl<'input> Iterator for Lexer<'input> {
                 Some('a'..='z') | Some('A'..='Z') | Some('_') => {
                     return Some(ParserItem::from(self.keyword()))
                 }
-                Some(c @ ('0'..='9' | '.' | '+' | '-')) => {
+                Some(c @ ('0'..='9' | '-')) => {
                     return Some(ParserItem::from(self.number(c)))
                 }
                 Some(_) => {
@@ -1202,6 +1477,51 @@ mod test {
         assert!(matches!(tokens[2], Ok((_, Tok::Colon(":"), _))));
         assert!(matches!(tokens[3], Ok((_, Tok::HexByte("ff"), _))));
         assert!(matches!(tokens[4], Ok((_, Tok::RBracket("]"), _))));
+    }
+
+    #[test]
+    fn test_lexer_pattern_tokens() {
+        let input = "( | ) . * *? + +? ? ?? {2} {2,}? { [30-39] .5 +1";
+        let tokens: Vec<Tok> =
+            Lexer::new(&input).map(|t| t.unwrap().1).collect();
+        assert_eq!(
+            tokens,
+            vec![
+                Tok::LParen("("),
+                Tok::Bar("|"),
+                Tok::RParen(")"),
+                Tok::Dot("."),
+                Tok::Star("*"),
+                Tok::StarLazy("*?"),
+                Tok::Plus("+"),
+                Tok::PlusLazy("+?"),
+                Tok::Question("?"),
+                Tok::QuestionLazy("??"),
+                Tok::Repeat("{2}"),
+                Tok::RepeatLazy("{2,}?"),
+                Tok::LBrace("{"),
+                Tok::HexStringStart("["),
+                Tok::HexByte("30"),
+                Tok::Dash("-"),
+                Tok::HexByte("39"),
+                Tok::RBracket("]"),
+                Tok::Float(".5"),
+                Tok::Float("+1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_repeat_bounds() {
+        let loc = TokLoc::new("");
+        assert_eq!(Tok::Repeat("{3}").repeat_bounds(loc), Ok((3, Some(3))));
+        assert_eq!(Tok::Repeat("{3,}").repeat_bounds(loc), Ok((3, None)));
+        assert_eq!(
+            Tok::RepeatLazy("{0,7}?").repeat_bounds(loc),
+            Ok((0, Some(7)))
+        );
+        assert!(Tok::Repeat("{7,3}").repeat_bounds(loc).is_err());
+        assert!(Tok::Repeat("{4294967296}").repeat_bounds(loc).is_err());
     }
 
     fn test_assert_match(

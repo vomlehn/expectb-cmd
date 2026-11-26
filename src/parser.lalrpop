@@ -4,6 +4,7 @@
 
 // Parsing functions
 
+use crate::budget::{match_cmd, Budget};
 use crate::lexer::{LexicalError, /*SimpleToken,*/ Tok, TokLoc};
 use crate::parser_error::ParserError;
 use crate::parsing_error::ParsingError;
@@ -11,9 +12,10 @@ use crate::parsing_error::ParsingError;
 //use lalrpop_util::{ErrorRecovery};
 use lalrpop_util::ParseError;
 use libexpectb::cmd::{Break, Cmd, Cmds, Eprint, Eprintln, Exit, ExitStatus, Expect,
-    Loop, Match, Print, Println, Send, Sleep, Try};
-use libexpectb::expect::{ExpectByte, ExpectExpr, ExpectLiteral};
+    Loop, Print, Println, Send, Sleep};
+use libexpectb::pattern::{ByteAtom, Pattern};
 use libexpectb::send::{SendByte, SendExpr, SendLiteral};
+use std::cell::RefCell;
 use std::time::Duration;
 
 
@@ -116,7 +118,9 @@ use std::time::Duration;
 // required and None means an error occurred and parsing might be able resume
 // with recovery.
 
-grammar<'input>;
+// The budget keeps track of the memory the matcher will need. Each expect
+// and match is compiled only while the script still fits its limit.
+grammar<'input, 'budget>(budget: &'budget RefCell<Budget>);
 
 //pub Program: &'input Result<Cmds, ParserError> = {
 pub Program: Result<Cmds, ParserError> = {
@@ -192,61 +196,122 @@ ExitStatus: ExitStatus = {
 }
 
 ExpectCmd: Result<Box<dyn Cmd>, ParsingError> = {
-    Expect <expr:ExpectExpr> Semicolon=>{
-        match expr {
-            Err(e)=>Err(e),
-            Ok(expr)=>Ok(Box::new(Expect::new(expr))),
-        }
+    <loc:@L> Expect <pattern:ExpectExpr> Semicolon=>{
+        let fits = budget.borrow_mut().admit("expect", loc.lineno(), &[&pattern]);
+        // A script over its limit fails once parsed, so don't compile
+        let pattern = if fits { pattern } else { Pattern::empty() };
+        Ok(Box::new(Expect::new(pattern)))
     }
 }
 
-ExpectExpr: Result<ExpectExpr, ParsingError> = {
-    <literals:ExpectLiteral*>=> {
-        let mut s = ExpectExpr::new();
+// A pattern: one or more alternatives separated by |. Only a pattern with
+// a single alternative may be empty.
+ExpectExpr: Pattern = {
+    <Alternative>,
+    <first:Alternative> <rest:(@L Bar Alternative)+>=>? {
+        let mut parts = vec![first];
+        let mut prev_loc = None;
 
-        for mut literal in literals {
-            s.append(&mut literal);
+        for (loc, _, alternative) in rest {
+            // The first empty one is reported at the bar after it
+            if parts.last().unwrap().is_empty() {
+                return Err(ParseError::User {
+                    error: LexicalError::EmptyAlternative(prev_loc.unwrap_or(loc)),
+                });
+            }
+            prev_loc = Some(loc);
+            parts.push(alternative);
+        }
+        if parts.last().unwrap().is_empty() {
+            return Err(ParseError::User {
+                error: LexicalError::EmptyAlternative(prev_loc.unwrap()),
+            });
         }
 
-        Ok(s)
+        Ok(Pattern::Alt(parts))
     }
 }
 
-ExpectLiteral: ExpectLiteral = {
-    HexStringStart <expect_bytes:ExpectByte*> RBracket=>{
-        let mut literal = ExpectLiteral::new();
+// A sequence of quantified atoms, which may be empty
+Alternative: Pattern = {
+    <parts:Quantified*>=>Pattern::concat(parts)
+}
 
-        for expect_byte in expect_bytes {
-            literal.push(expect_byte);
-        }
+Quantified: Pattern = {
+    <Atom>,
+    <atom:Atom> <quantifier:Quantifier>=>{
+        let (min, max, lazy) = quantifier;
+        Pattern::Repeat { sub: Box::new(atom), min, max, lazy }
+    }
+}
 
-        literal
+// The fewest and most repetitions, and whether they are lazy
+Quantifier: (u32, Option<u32>, bool) = {
+    Star=>(0, None, false),
+    StarLazy=>(0, None, true),
+    Plus=>(1, None, false),
+    PlusLazy=>(1, None, true),
+    Question=>(0, Some(1), false),
+    QuestionLazy=>(0, Some(1), true),
+    <loc:@L> <repeat:Repeat>=>? {
+        let (min, max) = repeat.repeat_bounds(loc)
+            .map_err(|error| ParseError::User { error })?;
+        Ok((min, max, false))
     },
+    <loc:@L> <repeat:RepeatLazy>=>? {
+        let (min, max) = repeat.repeat_bounds(loc)
+            .map_err(|error| ParseError::User { error })?;
+        Ok((min, max, true))
+    },
+}
+
+Atom: Pattern = {
+    HexStringStart <atoms:ExpectByte*> RBracket=>Pattern::Literal(atoms),
 
     <loc:@L> <text_string:TextString>=>? {
         let bytes = text_string.text_string_bytes(loc)
             .map_err(|error| ParseError::User { error })?;
-        let mut literal = ExpectLiteral::new();
-        literal.append_bytes(&bytes);
-        Ok(literal)
-    }
+        Ok(Pattern::bytes(&bytes))
+    },
+
+    Dot=>Pattern::Any,
+
+    <loc:@L> LParen <pattern:ExpectExpr> RParen=>? {
+        if pattern.is_empty() {
+            return Err(ParseError::User {
+                error: LexicalError::EmptyGroup(loc),
+            });
+        }
+        Ok(Pattern::Group(Box::new(pattern)))
+    },
 }
 
-// A byte to match, optionally followed by a colon and a mask. Input bytes are
-// ANDed with the mask before being compared, so the default mask of ff
-// compares all bits.
-ExpectByte: ExpectByte = {
+// A byte to match: hh, hh:mm, where input bytes are ANDed with the mask
+// before being compared, or lo-hi, a range of bytes
+ExpectByte: ByteAtom = {
     <loc:@L> <byte:HexByte>=>? {
         let byte = byte.hex_byte_value(loc)
             .map_err(|error| ParseError::User { error })?;
-        Ok(ExpectByte::new(byte, 0xff))
+        Ok(ByteAtom::byte(byte))
     },
     <loc:@L> <byte:HexByte> Colon <mask_loc:@L> <mask:HexByte>=>? {
-        let byte = byte.hex_byte_value(loc)
+        let value = byte.hex_byte_value(loc)
             .map_err(|error| ParseError::User { error })?;
         let mask = mask.hex_byte_value(mask_loc)
             .map_err(|error| ParseError::User { error })?;
-        Ok(ExpectByte::new(byte, mask))
+        Ok(ByteAtom::Mask { value, mask })
+    },
+    <loc:@L> <lo:HexByte> Dash <hi_loc:@L> <hi:HexByte>=>? {
+        let lo = lo.hex_byte_value(loc)
+            .map_err(|error| ParseError::User { error })?;
+        let hi = hi.hex_byte_value(hi_loc)
+            .map_err(|error| ParseError::User { error })?;
+        if lo > hi {
+            return Err(ParseError::User {
+                error: LexicalError::InvalidRange(lo, hi, loc),
+            });
+        }
+        Ok(ByteAtom::Range { lo, hi })
     },
 }
 
@@ -260,52 +325,30 @@ LoopCmd: Result<Box<dyn Cmd>, ParsingError> = {
 }
 
 MatchCmd: Result<Box<dyn Cmd>, ParsingError> = {
-    Match LBrace <tries:TryClauses> RBrace=>{
-        match tries {
-            Err(e)=>Err(e),
-            Ok(tries)=>Ok(Box::new(Match::new(tries, None))),
-        }
+    <loc:@L> Match LBrace <tries:TryClauses> RBrace=>{
+        Ok(Box::new(match_cmd(budget, loc, tries?, None)))
     },
-    Match LBrace <tries:TryClauses> <otherwise:OtherwiseClause> RBrace=>{
-        match tries {
-            Err(e)=>Err(e),
-            Ok(tries)=>{
-                match otherwise {
-                    Err(e)=>Err(e),
-                    Ok(otherwise)=>
-                        Ok(Box::new(Match::new(tries, Some(otherwise)))),
-                }
-            }
-        }
+    <loc:@L> Match LBrace <tries:TryClauses> <otherwise:OtherwiseClause> RBrace=>{
+        Ok(Box::new(match_cmd(budget, loc, tries?, Some(otherwise?))))
     },
 }
 
-TryClauses: Result<Vec<Try>, ParsingError> = {
+// The pattern of each try and the commands to execute if it wins
+TryClauses: Result<Vec<(Pattern, Cmds)>, ParsingError> = {
     <try_clauses:TryClause+>=>{
-        let mut clauses = Vec::<Try>::new();
+        let mut clauses = Vec::new();
 
         for try_clause in try_clauses {
-            match try_clause {
-                Err(e)=>return Err(e),
-                Ok(try_clause)=>clauses.push(try_clause),
-            }
+            clauses.push(try_clause?);
         }
 
         Ok(clauses)
     }
 }
 
-TryClause: Result<Try, ParsingError> = {
-    Try <expect_expr:ExpectExpr> LBrace <cmds:Commands> RBrace=>{
-        match expect_expr {
-            Err(e)=>Err(e),
-            Ok(expect_expr)=>{
-                match cmds {
-                    Err(e)=>Err(e),
-                    Ok(cmds)=>Ok(Try::new(expect_expr, cmds)),
-                }
-            },
-        }
+TryClause: Result<(Pattern, Cmds), ParsingError> = {
+    Try <pattern:ExpectExpr> LBrace <cmds:Commands> RBrace=>{
+        Ok((pattern, cmds?))
     }
 }
 
@@ -425,8 +468,11 @@ extern {
     type Error = LexicalError<'input>;
 
     enum Tok<'input> {
+        Bar=>Tok::Bar(_),
         Break=>Tok::Break(_),
         Colon=>Tok::Colon(_),
+        Dash=>Tok::Dash(_),
+        Dot=>Tok::Dot(_),
         Eprint=>Tok::Eprint(_),
         Eprintln=>Tok::Eprintln(_),
         Exit=>Tok::Exit(_),
@@ -439,16 +485,26 @@ extern {
         Id=>Tok::Id(_),
         LBrace=>Tok::LBrace(_),
         Loop=>Tok::Loop(_),
+        LParen=>Tok::LParen(_),
         Match=>Tok::Match(_),
         Float=>Tok::Float(_),
         Otherwise=>Tok::Otherwise(_),
+        Plus=>Tok::Plus(_),
+        PlusLazy=>Tok::PlusLazy(_),
         Print=>Tok::Print(_),
         Println=>Tok::Println(_),
+        Question=>Tok::Question(_),
+        QuestionLazy=>Tok::QuestionLazy(_),
         RBracket=>Tok::RBracket(_),
         RBrace=>Tok::RBrace(_),
+        Repeat=>Tok::Repeat(_),
+        RepeatLazy=>Tok::RepeatLazy(_),
+        RParen=>Tok::RParen(_),
         Semicolon=>Tok::Semicolon(_),
         Send=>Tok::Send(_),
         Sleep=>Tok::Sleep(_),
+        Star=>Tok::Star(_),
+        StarLazy=>Tok::StarLazy(_),
         Try=>Tok::Try(_),
         TextString=>Tok::TextString(_),
         Invalid=>Tok::Invalid(_),

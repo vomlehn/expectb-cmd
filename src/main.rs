@@ -13,7 +13,7 @@ use thiserror::Error;
 use libexpectb::cmd::Cmds;
 use libexpectb::debug::set_debug;
 use libexpectb::io::Io;
-use libexpectb::{Ending, Expectb, ExpectbExecutorError};
+use libexpectb::{Ending, Expectb, ExpectbExecutorError, RunOptions};
 use nix::sys::time::TimeSpec;
 
 use libexpectb::alloc::MemAlloc;
@@ -343,21 +343,21 @@ fn parse_and_execute(
     let io = make_io(invocation.io, args)?;
 
     let expect_tty_max = parse_expect_tty_max(app.value_of("EXPECTTTYMAX"))?;
-    let mut expectb = Expectb::new(
-        max_buffer,
+    let options = RunOptions {
+        read_size: max_buffer,
         max_retries,
-        timeout,
+        timeout: timeout.map(Duration::from),
         verbose,
-        io,
-        cmds,
+        // As in expect(1), whose log_user is 1 until a script says
+        // otherwise, the conversation is shown; "config log_user = 0;"
+        // turns it off
+        log_user: !stdio,
+        expect_tty_max,
         mem_alloc,
-    )
-    .map_err(ExpectbAppError::ExecutionFailed)?;
-    expectb.set_max_match_memory(max_match_memory);
-    expectb.set_expect_tty_max(expect_tty_max);
-    // As in expect(1), whose log_user is 1 until a script says otherwise,
-    // the conversation is shown; "config log_user = 0;" turns it off
-    expectb.set_log_user(!stdio);
+        check_allocation: true,
+    };
+    let expectb = Expectb::new(io, cmds, &options)
+        .map_err(ExpectbAppError::ExecutionFailed)?;
     run(expectb, app.is_present("INTERACT"), verbose > 0)
 }
 
@@ -1825,7 +1825,6 @@ mod tests {
         assert_eq!(cmds.len(), 1);
     }
 
-    use libexpectb::alloc::MemAlloc;
     use libexpectb::cmd::{Cmds, ExitStatus};
     use libexpectb::io::{Input, Io, Output};
     use libexpectb::parse::CompileOptions;
@@ -1899,16 +1898,13 @@ mod tests {
             reads: reads.clone(),
             timeouts: timeouts.clone(),
         };
-        let mut expectb = Expectb::new(
-            None,
-            Some(3),
-            None,
-            0,
-            Box::new(io),
-            cmds,
-            MemAlloc::Any,
-        )
-        .unwrap();
+        let options = libexpectb::RunOptions {
+            max_retries: Some(3),
+            timeout: None,
+            log_user: false,
+            ..libexpectb::RunOptions::default()
+        };
+        let mut expectb = Expectb::new(Box::new(io), cmds, &options).unwrap();
         let result = expectb.execute();
         let output = output.borrow().clone();
         let reads = *reads.borrow();
@@ -2254,7 +2250,7 @@ mod tests {
             }
             args.extend_from_slice(&[
                 "-c",
-                "$x = \"a\";",
+                "$x = call timestamp();",
                 "file",
                 "/dev/null",
                 "/dev/null",
@@ -2273,6 +2269,43 @@ mod tests {
         let r = app(&["--mem-alloc=never", "-c", "", "file", "/dev/null"]);
         assert!(r.is_err());
         assert_eq!(compile("memory;").unwrap().to_string(), "memory;");
+    }
+
+    #[test]
+    fn test_assignments_without_allocating() {
+        // Assignments and captures, checked under parsing-only, on a file
+        let dir = std::env::temp_dir()
+            .join(format!("expectb-assign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("in");
+        let output = dir.join("out");
+        std::fs::write(&input, "hello\ny\n").unwrap();
+        let script = "$t = config timeout; $a = \"ab\"; $b = $a [2c] $a; \
+            $l = expect .{0,10}? [0a]; \
+            $m = match { try \"x\" { } try $y = \"y\" [0a] { send $y; } } \
+            $e = expect within 0.1 \"zz\"; \
+            if $e == eof { send $b; } send $l; send $m;";
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "--mem-alloc=parsing-only",
+            "-c",
+            script,
+            "file",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+        ]);
+        assert!(matches!(r, Ok(true)), "{:?}", r);
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"y\nab,abhello\ny\n".to_vec()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A capture with no longest length can't have its buffer made
+        let mut wrong = Vec::new();
+        compile("$l = unbounded expect .*? [0a];")
+            .unwrap()
+            .allocating(&mut wrong);
+        assert_eq!(wrong, vec!["the assignment to $l at line 1"]);
     }
 
     #[test]

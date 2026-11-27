@@ -233,8 +233,19 @@ These run without allocating: the
 and
 .Cm socket
 I/O objects;
+assignments of values,
+.Ic expect ,
+.Ic match ,
+.Ic env
+and the settings
+.Ic config
+gives as numbers, and captures in a
+.Ic try ,
+whose longest length is known, since each name's room is made before
+the run;
 .Ic send
-of bytes written in the script, or of a single name;
+of bytes written in the script, of a single name, or of pieces whose
+longest length is known;
 .Ic print ,
 .Ic println ,
 .Ic eprint
@@ -244,9 +255,9 @@ of text written in the script;
 .Ic expect
 and
 .Ic match
-with patterns that use no names, no capture, no
+with patterns that use no names, no
 .Ic peek ,
-and, for
+captures only of known longest length, and, for
 .Ic match ,
 no clause calling
 .Fn received ;
@@ -266,9 +277,17 @@ of any setting but
 .Ic crc
 and
 .Ic memory .
-Assignments,
+Anything
+.Ic unbounded ,
+.Ic loop
+and
+.Ic break
+with values, patterns bound with
+.Ic pattern ,
 .Ic call ,
 .Ic send_tty ,
+.Ic expect_tty ,
+.Ic expect_tty_secret ,
 .Ic expect_before
 and
 .Ic expect_after

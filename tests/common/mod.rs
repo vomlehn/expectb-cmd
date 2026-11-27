@@ -26,15 +26,15 @@ pub fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/expect-man")
 }
 
-/// Give the directory of what runs the expect(1) man page examples: the
-/// responder and fake-login.
+/// Give the directory of the common test tools, such as the responder and
+/// fake-login, which play what the expect(1) man page examples talk to.
 ///
 /// # Returns
 ///
 /// The directory.
 #[allow(dead_code)]
 pub fn runners() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../test/expect-man")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../test/bin")
 }
 
 /// Give the path of the expectb being tested.

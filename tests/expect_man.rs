@@ -8,7 +8,7 @@
 //! asks, as for a password. expectb doesn't start programs itself, so
 //! run-on-pty starts the program on a pseudo-terminal, as expect(1)'s
 //! spawn would, and gives expectb the terminal's other side with the fd
-//! I/O type. The program is test/expect-man/responder.py, which plays the
+//! I/O type. The program is test/bin/responder.py, which plays the
 //! program each example of the man page talks to and writes what it
 //! receives to a log, or fake-login, which asks for a password, then runs
 //! a shell.

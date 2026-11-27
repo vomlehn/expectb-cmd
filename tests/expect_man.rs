@@ -8,13 +8,14 @@
 //! asks, as for a password. expectb doesn't start programs itself, so
 //! run-on-pty starts the program on a pseudo-terminal, as expect(1)'s
 //! spawn would, and gives expectb the terminal's other side with the fd
-//! I/O type. The program is responder.py, which plays the program each
-//! example of the man page talks to and writes what it receives to a log,
-//! or fake-login, which asks for a password, then runs a shell.
+//! I/O type. The program is test/expect-man/responder.py, which plays the
+//! program each example of the man page talks to and writes what it
+//! receives to a log, or fake-login, which asks for a password, then runs
+//! a shell.
 
 mod common;
 
-use common::{examples, expectb, Terminal, TestDir};
+use common::{examples, expectb, runners, Terminal, TestDir};
 
 /// Run an example against the responder, which run-on-pty starts on a
 /// pseudo-terminal, as an expect(1) script would spawn it.
@@ -29,7 +30,7 @@ use common::{examples, expectb, Terminal, TestDir};
 /// The terminal expectb runs at.
 fn run_example(example: &str, dir: &TestDir) -> Terminal {
     let script = examples().join(format!("{}.expectb", example));
-    let responder = examples().join("responder.py");
+    let responder = runners().join("responder.py");
     let log = dir.log();
     on_pty(
         &["python3", responder.to_str().unwrap(), example, &log],
@@ -153,12 +154,28 @@ fn secure_telnet() {
 ///
 /// The terminal expectb runs at, once the password has been typed.
 fn rlogin(interact: bool, password: &str) -> Terminal {
+    let options: &[&str] = match interact {
+        true => &["--interact"],
+        false => &[],
+    };
+    rlogin_with(options, password)
+}
+
+/// Run the rlogin example as rlogin() does, with expectb's options.
+///
+/// # Arguments
+///
+/// * `options`  - expectb's options
+/// * `password` - The password to type
+///
+/// # Returns
+///
+/// The terminal expectb runs at, once the password has been typed.
+fn rlogin_with(options: &[&str], password: &str) -> Terminal {
     let script = examples().join("rlogin.expectb");
-    let login = examples().join("fake-login");
+    let login = runners().join("fake-login");
     let mut before = vec!["--var", "host=localhost", "--var", "user=alice"];
-    if interact {
-        before.push("--interact");
-    }
+    before.extend_from_slice(options);
     before.push(script.to_str().unwrap());
     let mut terminal = on_pty(&[login.to_str().unwrap()], &before);
     terminal.wait_for("password (for alice) on localhost: ");
@@ -173,6 +190,19 @@ fn rlogin_logs_in() {
     let status = terminal.finish();
     assert_eq!(status, 0, "the terminal showed:\n{}", terminal.transcript());
     assert!(!terminal.transcript().contains("secret"));
+}
+
+#[test]
+fn rlogin_logs_in_without_allocating() {
+    // With a limit on the line typed, everything rlogin keeps has room
+    // made for it before it runs, which the run checks
+    let mut terminal = rlogin_with(
+        &["--mem-alloc=parsing-only", "--expect-tty-max=64"],
+        "secret",
+    );
+    terminal.wait_for("logged in");
+    let status = terminal.finish();
+    assert_eq!(status, 0, "the terminal showed:\n{}", terminal.transcript());
 }
 
 #[test]

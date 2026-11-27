@@ -51,8 +51,8 @@ fn unbounded_expect_tty_has_no_limit() {
     // expect_tty_secret alike
     let mut terminal = run(
         &["--expect-tty-max=4"],
-        "$a = unbounded expect_tty \"name: \"; \
-         $b = unbounded expect_tty_secret \"secret: \"; \
+        "$a = expect_tty max unbounded \"name: \"; \
+         $b = expect_tty_secret max unbounded \"secret: \"; \
          send_tty \"<\" text($a) \",\" text($b) \">\";",
     );
     terminal.wait_for("name: ");
@@ -61,4 +61,24 @@ fn unbounded_expect_tty_has_no_limit() {
     terminal.type_line("longsecret");
     terminal.wait_for("<toolong,longsecret>");
     assert_eq!(terminal.finish(), 0, "{}", terminal.transcript());
+}
+
+#[test]
+fn expect_tty_runs_without_allocating() {
+    // With --expect-tty-max, the line typed has room made for it before
+    // the run, so asking for it, and joining it, allocates nothing
+    let mut terminal = run(
+        &["--expect-tty-max=16", "--mem-alloc=parsing-only"],
+        "$u = \"bob\"; \
+         $p = expect_tty_secret \"password for \" text($u) \": \"; \
+         send_tty \"<\" text($p \"!\") \">\";",
+    );
+    terminal.wait_for("password for bob: ");
+    terminal.type_line("hunter2");
+    terminal.wait_for("<hunter2!>");
+    assert_eq!(terminal.finish(), 0, "{}", terminal.transcript());
+    // Without it, the line has no longest length
+    let mut terminal =
+        run(&["--mem-alloc=parsing-only"], "$p = expect_tty \"name: \";");
+    assert_ne!(terminal.finish(), 0, "{}", terminal.transcript());
 }

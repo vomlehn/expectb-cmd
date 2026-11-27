@@ -12,6 +12,7 @@
 .Op Fl Fl expect-tty-max Ns = Ns Ar size
 .Op Fl Fl interact
 .Op Fl m Ar max-buffer
+.Op Fl Fl match-max Ns = Ns Ar size
 .Op Fl Fl max-match-memory Ns = Ns Ar size
 .Op Fl Fl mem-alloc Ns = Ns Ar when
 .Op Fl Fl overrides Ns = Ns Ar what
@@ -142,9 +143,9 @@ or
 or
 .Cm none ,
 the default, for no limit.
-A statement with
-.Ic unbounded
-in front has no limit either way.
+A statement that gives its own
+.Ic max
+keeps to that instead.
 .It Fl Fl interact
 Once the script has run to its end successfully, connect the terminal
 to the I/O object, as
@@ -173,6 +174,31 @@ The default depends on the I/O object: 4096 for a stream socket, and
 A datagram longer than this is cut short, and
 .Nm
 prints a warning giving the size needed to receive it whole.
+.It Fl Fl match-max Ns = Ns Ar size
+The most an
+.Ic expect
+or
+.Ic match
+keeps of what came, for its value, its captures and the names its
+clauses bind, when its pattern has no longest match, as
+.Xr expect 1 Ns 's
+.Ic match_max
+does: beyond it, the oldest bytes are dropped, and
+.Fn truncated
+says so.
+.Ar size
+is in bytes, and may end in
+.Ql K
+or
+.Ql M ,
+or is
+.Cm unbounded ,
+to keep everything.
+The default is 2000, as in
+.Xr expect 1 .
+A command that gives its own
+.Ic max
+keeps to that instead.
 .It Fl Fl max-match-memory Ns = Ns Ar size
 The most memory, in bytes, that the
 .Ic expect
@@ -223,7 +249,7 @@ With
 .Fl n ,
 the commands are checked without running them.
 .Pp
-These run without allocating: the
+The
 .Cm file ,
 .Cm fifo ,
 .Cm pipe ,
@@ -232,66 +258,46 @@ These run without allocating: the
 .Cm tty
 and
 .Cm socket
-I/O objects;
-assignments of values,
-.Ic expect ,
-.Ic match ,
-.Ic env
-and the settings
-.Ic config
-gives as numbers, and captures in a
-.Ic try ,
-whose longest length is known, since each name's room is made before
-the run;
-.Ic send
-of bytes written in the script, of a single name, or of pieces whose
-longest length is known;
-.Ic print ,
-.Ic println ,
-.Ic eprint
-and
-.Ic eprintln
-of text written in the script;
+I/O objects run without allocating, and so does every command, as
+long as each value it stores or keeps has a longest length.
+Each name has room made before the run for the longest value it can
+hold, worked out from what it is assigned:
+a value of known pieces; what an
 .Ic expect
-and
+or
 .Ic match
-with patterns that use no names, no
-.Ic peek ,
-captures only of known longest length, and, for
-.Ic match ,
-no clause calling
-.Fn received ;
-.Ic if
-comparing single pieces;
-.Ic loop
-with no value;
-.Ic break
-with no value;
-.Ic config
-of any setting but
-.Cm log_file ;
-.Ic sleep ,
-.Ic exit ,
-.Ic expect continue ,
-.Ic control io ,
-.Ic crc
-and
-.Ic memory .
-Anything
-.Ic unbounded ,
-.Ic loop
-and
-.Ic break
-with values, patterns bound with
-.Ic pattern ,
-.Ic call ,
-.Ic send_tty ,
+keeps, which is its longest match, or for a pattern with no longest
+match, its
+.Ic max
+or
+.Fl Fl match-max ;
+a line typed for
 .Ic expect_tty ,
-.Ic expect_tty_secret ,
-.Ic expect_before
-and
-.Ic expect_after
-allocate.
+up to its
+.Ic max
+or
+.Fl Fl expect-tty-max ;
+the result of a
+.Ic call ,
+whose function says how long it can be;
+or a setting.
+So these can't run without allocating: anything with
+.Ic max unbounded ,
+and anything joined from it;
+anything that relies on
+.Fl Fl match-max
+or
+.Fl Fl expect-tty-max
+when that is
+.Cm unbounded
+or
+.Cm none ;
+.Ic peek
+of a pattern with no longest match;
+and a call of a function that gives no longest result, such as one a
+program adds without saying.
+A function a program adds must itself not allocate; the check catches
+one that does.
 .It Fl n , Fl Fl no-execute
 Parse the script and report any errors, but don't execute it or create
 the I/O object.
@@ -652,25 +658,25 @@ command          ::= name "=" source
                    | "crc" word "{" crc-param* "}"
                    | "exit" ( "success" | "failure" | number ) ";"
                    | "expect" "continue" ";"
-                   | [ "unbounded" ] "expect" match-opt* expect-expr ";"
+                   | "expect" match-opt* expect-expr ";"
                    | ( "expect_before" | "expect_after" ) "{" extra-clause* "}"
                    | "if" cond block [ else-part ]
                    | "loop" "{" command* "}"
-                   | [ "unbounded" ] "match" match-opt* "{" try-clause+ match-end* "}"
+                   | "match" match-opt* "{" try-clause+ match-end* "}"
                    | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" ) print-piece+ ";"
                    | "send" value-piece+ ";"
                    | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
                    | "sleep" number ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
-                   | ( "timeout" | "eof" ) block
+                   | ( "timeout" | "eof" ) [ name ] block
 source           ::= value-piece+ ";"
-                   | [ "unbounded" ] "expect" match-opt* expect-expr ";"
-                   | [ "unbounded" ] "match" match-opt* "{" try-clause+ match-end* "}"
+                   | "expect" match-opt* expect-expr ";"
+                   | "match" match-opt* "{" try-clause+ match-end* "}"
                    | "loop" block
                    | call-expr ";"
                    | "env" string ";"
-                   | [ "unbounded" ] ( "expect_tty" | "expect_tty_secret" ) print-piece* ";"
+                   | ( "expect_tty" | "expect_tty_secret" ) [ max-opt ] print-piece* ";"
                    | "config" config-name ";"
                    | "pattern" expect-expr ";"
 call-expr        ::= "call" word "(" call-args ")"
@@ -680,29 +686,29 @@ call-args        ::= [ call-arg ( "," call-arg )* ]
 else-part        ::= "else" block
                    | "else" "if" cond block [ else-part ]
 cond             ::= value-piece+ ( "==" | "!=" ) value-piece+
-value-piece      ::= "[" hex* "]"
+value-piece      ::= ( "hex" | "dec" | "bin" ) "[" digits* "]"
                    | string | name | "timeout" | "eof" | "nomatch" | number | "none"
 crc-param        ::= word ( hex-number | number | "true" | "false" ) ";"
-match-opt        ::= "within" number
-                   | "peek"
+max-opt          ::= "max" ( number | "unbounded" )
+match-opt        ::= max-opt | "peek"
+                   | "within" number
 expect-expr      ::= quantified* [ ( "|" quantified* )+ ]
 quantified       ::= atom [ "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat ]
-atom             ::= "[" expect-byte* "]"
-                   | string | "." | "$" | name
+atom             ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
+                   | string | "." | "$" | "^" | name
                    | "(" expect-expr ")"
-expect-byte      ::= hex [ ":" hex ]
-                   | hex "-" hex
-match-end        ::= ( "timeout" | "eof" ) block
-                   | "otherwise" "{" command* "}"
-try-clause       ::= "try" [ name "=" [ "unbounded" ] ] expect-expr "{" command* "}"
+expect-byte      ::= digits [ ":" digits ]
+                   | digits "-" digits
+match-end        ::= ( "timeout" | "eof" | "otherwise" ) [ name ] block
+try-clause       ::= "try" [ name "=" ] expect-expr "{" command* "}"
 print-piece      ::= string | name
-                   | "[" hex* "]"
+                   | ( "hex" | "dec" | "bin" ) "[" digits* "]"
                    | "text" "(" value-piece+ ")"
 control-argument ::= number | word | string
-                   | "[" hex* "]"
+                   | ( "hex" | "dec" | "bin" ) "[" digits* "]"
 config-name      ::= word | "timeout"
 string           ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
-hex              ::= one or two hex digits
+digits           ::= a byte in the string's base: up to ff in hex, 255 in dec or 11111111 in bin
 number           ::= decimal number, such as 2, 0.5 or 1e-3
 repeat           ::= "{" n [ "," [ m ] ] "}", with no spaces
 lazy-repeat      ::= repeat "?", with no space
@@ -718,7 +724,7 @@ takes one or more pieces of data, which are joined together.
 Each piece is either a list of hex bytes in square brackets, or a text
 string in double quotes:
 .Bd -literal -offset indent
-[48 65 6c 6c 6f] "Hello" [0d 0a]
+hex [48 65 6c 6c 6f] "Hello" hex [0d 0a]
 .Ed
 .Pp
 Hex bytes are one or two hex digits, in either case.
@@ -731,7 +737,7 @@ the escape sequences
 .Ql \e\e
 (backslash).
 There is no way to put a double quote in a text string; use
-.Ql [22]
+.Ql hex [22]
 instead.
 .Pp
 .Ic expect
@@ -744,8 +750,8 @@ take a pattern, built from the same pieces; see
 .It Ic send Ar value ;
 Send the bytes of
 .Ar value :
-hex and text strings and names, joined, as in
-.Ql send [02] $body [03]; .
+byte and text strings and names, joined, as in
+.Ql send hex [02] $body hex [03]; .
 A name whose value isn't bytes, such as one holding
 .Cm timeout ,
 is an error when the command runs.
@@ -808,7 +814,7 @@ pseudo-terminal.
 .El
 .Pp
 The other I/O types have no actions yet.
-.It Oo Ic unbounded Oc Ic expect Oo Ic within Ar seconds Oc Oo Ic peek Oc Ar pattern ;
+.It Ic expect Oo Ic within Ar seconds Oc Oo Ic peek Oc Oo Ic max Ar bytes | Ic unbounded Oc Ar pattern ;
 Wait for input that matches
 .Ar pattern
 and consume it; see
@@ -830,19 +836,35 @@ is.
 leaves what matched unconsumed, so the next command sees it again, as
 .Xr expect 1 Ns 's
 .Fl notransfer
-does; when nothing matches, the input is consumed as without it.
+does, but gives back only the match itself, not what was skipped
+before it, which is consumed; when nothing matches, the input is
+consumed as without it.
 Since the input is thrown away as it is matched,
 .Ic peek
-keeps what matched, as a capture does, so a pattern with no longest
-match, such as one starting
+keeps all it matched, so a pattern with no longest match, such as one
+starting
 .Ql .*? ,
 needs
-.Ic unbounded
-in front, as assigning it does.
-Each may be given once, in either order, and both apply to
+.Ic max unbounded .
+.Ic max Ar bytes ,
+a positive whole number, is the most the command keeps of what came,
+for its value, its captures and the names its clauses bind: beyond it,
+the oldest bytes are dropped, and
+.Fn truncated
+says so, as
+.Xr expect 1 Ns 's
+.Ic match_max
+does.
+Without it, a pattern with a longest match keeps all it matches, and
+one without keeps up to
+.Fl Fl match-max ,
+2000 bytes unless set.
+.Ic max unbounded
+keeps everything, however long.
+Each option may be given once, in any order, and all apply to
 .Ic match
 too.
-.It Oo Ic unbounded Oc Ic match Oo Ic within Ar seconds Oc Oo Ic peek Oc No { Ic try Ar pattern No { Ar commands No } ... Oo Ic timeout No { Ar commands No } Oc Oo Ic eof No { Ar commands No } Oc Oo Ic otherwise No { Ar commands No } Oc }
+.It Ic match Oo Ar options Oc No { Ic try Ar pattern No { Ar commands No } ... Oo Ic timeout Oo Ar $name Oc No { Ar commands No } Oc Oo Ic eof Oo Ar $name Oc No { Ar commands No } Oc Oo Ic otherwise Oo Ar $name Oc No { Ar commands No } Oc }
 Wait for input that some
 .Ic try Ns 's
 pattern matches, then execute the commands of the first
@@ -872,9 +894,24 @@ is then
 .Xr expect 1 Ns 's
 .Cm default .
 These three come after the tries, each at most once, in any order.
-In them,
-.Li call received()
-gives what the match took in.
+Each may name what the match took in, as
+.Li timeout $t { ... } ,
+binding it for its commands as a value of the kind
+.Cm timeout ,
+.Cm eof
+or
+.Cm nomatch ,
+which
+.Li call received($t)
+turns into bytes.
+This is what
+.Xr expect 1
+keeps in
+.Va $expect_out(buffer) .
+The
+.Ar options
+are those of
+.Ic expect .
 .Sx MATCHING
 says which input is consumed.
 .It Ic expect continue ;
@@ -1138,15 +1175,16 @@ and
 .Cm le .
 The functions are
 .Fn received value ,
-which gives the bytes of a value of any kind, and
-.Fn received
-with no argument, which gives the bytes the last
-.Ic expect
-or
-.Ic match
-took in, as
-.Xr expect 1 Ns 's
+which gives the bytes of a value of any kind, such as what a
+.Ic timeout
+clause names, which
+.Xr expect 1
+keeps in
 .Va $expect_out(buffer) ;
+.Fn truncated name ,
+which gives 1 if the name's value lost its oldest bytes to a
+.Ic max ,
+and 0 if not;
 .Fn timestamp
 and
 .Fn timestamp format ,
@@ -1217,17 +1255,20 @@ Using a name where it isn't bound is a syntax error.
 A name's value comes from:
 .Bl -tag -width Ds
 .It Ar value
-hex and text strings and names, joined:
-.Li $x = [02] $body [03] ;
-.It Oo Ic unbounded Oc Ic expect Oo Ar options Oc Ar pattern ;
+byte and text strings and names, joined:
+.Li $x = hex [02] $body hex [03] ;
+.It Ic expect Oo Ar options Oc Ar pattern ;
 the bytes the pattern matched;
-.It Oo Ic unbounded Oc Ic match Oo Ar options Oc No { ... }
+.It Ic match Oo Ar options Oc No { ... }
 the bytes the winning
 .Ic try
 matched;
 .Ic otherwise
 runs only when nothing matched, and a timeout or the end of the input
-doesn't run it;
+doesn't run it.
+The name is bound from the clauses on, so they can use it, as in
+.Li $r = match { ... eof { $got = call received($r); ... } } ,
+though the patterns still see a name bound before it;
 .It Ic loop No { ... }
 the value its
 .Ic break
@@ -1237,7 +1278,7 @@ the function's result;
 .It Ic env Ar string ;
 the environment variable of that name, read when the script is parsed,
 so that an unset one is a syntax error;
-.It Oo Ic unbounded Oc Ic expect_tty Oo Ar text ... Oc ;
+.It Ic expect_tty Oo Ic max Ar bytes | Ic unbounded Oc Oo Ar text ... Oc ;
 a line typed at the terminal of the person running the script,
 .Pa /dev/tty ,
 whatever the I/O object is, after printing the text there, if any, as
@@ -1246,7 +1287,7 @@ a prompt, as
 .Ic expect_tty
 reads
 .Pa /dev/tty ;
-.It Oo Ic unbounded Oc Ic expect_tty_secret Oo Ar text ... Oc ;
+.It Ic expect_tty_secret Oo Ic max Ar bytes | Ic unbounded Oc Oo Ar text ... Oc ;
 the same with echo turned off, as an
 .Xr expect 1
 script does with
@@ -1265,7 +1306,7 @@ uses a variable.
 A
 .Ic try
 can bind what it matched for its own commands, as
-.Li try $s = [10:f0] .{3} { ... } .
+.Li try $s = hex [10:f0] .{3} { ... } .
 .Pp
 An assigned
 .Ic expect
@@ -1278,25 +1319,36 @@ when every pattern failed,
 when the time or the reads ran out, or
 .Cm eof ,
 when the input ended, each with the bytes that came, which
-.Fn received
+.Fn received value
 gives.
 Unlike a bare
 .Ic expect ,
 an assigned one doesn't fail when nothing matches.
 A pattern with no longest match, such as
-.Ql .*? [0d 0a] ,
-can only be captured with
-.Ic unbounded ,
+.Ql .*? hex [0d 0a] ,
+keeps at most the command's
+.Ic max ,
+or
+.Fl Fl match-max ,
+the newest bytes, as
+.Xr expect 1
+keeps at most
+.Ic match_max ;
+.Fn truncated name
+says whether bytes were dropped, and
+.Ic max unbounded ,
 as in
-.Li $line = unbounded expect .*? [0d 0a]; ,
-since its value has no limit.
+.Li $line = expect max unbounded .*? hex [0d 0a]; ,
+keeps them all.
+A value copied from a truncated one, or joined from one, is truncated
+too.
 .Pp
 In a pattern, a name matches the bytes it holds exactly, or the pattern
 it holds.
 In
 .Ic print
 and the other print commands, a name prints its value in hex, as
-.Ql [61 62] ,
+.Ql hex [61 62] ,
 and
 .Fn text value
 prints a value's bytes as they are.
@@ -1309,11 +1361,13 @@ read
 and fail if there is none.
 A line may be any length, unless
 .Fl Fl expect-tty-max
-limits it.
-.Ic unbounded
-in front, as in
-.Li $notes = unbounded expect_tty \(dqNotes: \(dq; ,
-lets that one statement take a line of any length, whatever
+limits it; a longer one is an error, not truncated.
+.Ic max Ar bytes
+or
+.Ic max unbounded ,
+as in
+.Li $notes = expect_tty max unbounded \(dqNotes: \(dq; ,
+sets that one statement's limit, whatever
 .Fl Fl expect-tty-max
 says.
 .Sh MATCHING
@@ -1328,8 +1382,20 @@ extended regular expressions between pieces of data.
 .Ss Patterns
 The atoms of a pattern are:
 .Bl -tag -width Ds
-.It Ic \&[ Ns Ar bytes Ns Ic \&]
-A hex string: a sequence of bytes, each written as one of
+.It Ic hex No \&[ Ns Ar bytes Ns No \&] , Ic dec No \&[ Ns Ar bytes Ns No \&] , Ic bin No \&[ Ns Ar bytes Ns No \&]
+A byte string: a sequence of bytes written in hex, in decimal or in
+binary, as in
+.Ql hex [48 69] ,
+.Ql dec [72 105]
+and
+.Ql bin [01001000 01101001] ,
+each the same two bytes.
+Each byte must fit in one: up to
+.Ql ff ,
+.Ql 255
+or
+.Ql 11111111 .
+Each is written as one of
 .Bl -tag -width "hh:mm" -compact
 .It Ar hh
 exactly the byte
@@ -1340,9 +1406,9 @@ a byte that equals
 in the bits set in the mask
 .Ar mm ,
 so
-.Ql 41:f0
+.Ql hex [41:f0]
 matches any byte from 40 to 4f, and
-.Ql 00:00
+.Ql hex [00:00]
 matches any byte;
 .It Ar lo Ns - Ns Ar hi
 a byte from
@@ -1350,14 +1416,27 @@ a byte from
 to
 .Ar hi ,
 as in
-.Ql 30-39
+.Ql hex [30-39]
+or
+.Ql dec [48-57]
 for an ASCII digit.
 .El
+A byte string always says its base: a bare
+.Ql \&[
+is an error, as brackets are kept for arrays to come.
 .It Qq Ar text
 A text string, as in
 .Ic send .
 .It Ic \&.
 Any one byte.
+.It Ic ^
+The first byte the command looks at, the first not yet consumed: a
+pattern starting with
+.Ql ^
+is anchored there, as in
+.Xr expect 1 ,
+rather than searched for.
+It takes no byte, and elsewhere in a pattern it never matches.
 .It Ic $
 The end of the input that has arrived so far, as a regular expression's
 .Ql $
@@ -1415,7 +1494,7 @@ A
 .Ic {
 directly followed by a digit is a quantifier; with anything else after
 it, it starts a block, so
-.Ql try [01]{2} { ... }
+.Ql try hex [01]{2} { ... }
 needs no space.
 .Pp
 Unlike
@@ -1426,26 +1505,43 @@ string:
 repeats
 .Ql ab ,
 and
-.Ql [01 02]{3}
+.Ql hex [01 02]{3}
 repeats the pair.
 There are no bracket expressions, since
 .Ql \&[
-starts a hex string; use a range, a mask or an alternation such as
-.Ql \&( [30-39] | [41-46] \&) .
-There is no
-.Ql ^ ,
-since every pattern starts at the first unconsumed byte, and there are
-no back-references.
+belongs to byte strings; use a range, a mask or an alternation such as
+.Ql \&( hex [30-39] | hex [41-46] \&) .
+There are no back-references.
 An empty alternative, as in
 .Ql \&( \(dqa\(dq | \&) ,
 is an error; write
 .Ql \(dqa\(dq\&?
 instead.
 .Ss How a pattern matches
-A pattern always matches from the start of the input not yet consumed.
-To search for something, put
+A pattern is searched for in what comes, as in
+.Xr expect 1 :
+it matches anywhere in the input not yet consumed, and of its matches,
+the one that starts first wins.
+A pattern starting with
+.Ql ^
+is anchored instead: it only matches from the first byte not yet
+consumed.
+So
+.Ql expect \(dqPassword:\(dq;
+waits for a prompt after anything else, and
+.Ql expect ^ hex [a0:f0];
+checks the very next byte.
+.Pp
+What a capture or an assigned command holds is the match itself, as
+.Xr expect 1 Ns 's
+.Va $expect_out(0,string) ,
+not what was skipped before it:
+.Ql try $p = \(dqPassword:\(dq
+captures
+.Ql Password: .
+Putting
 .Ql .*\&?
-in front of it.
+in front makes what is skipped part of the match.
 .Pp
 Within one pattern, an earlier alternative is preferred to a later one,
 and a quantifier is greedy: it prefers to match as many times as it
@@ -1476,11 +1572,12 @@ in the order written, whose pattern has matched wins, as in
 which tests its patterns in order against what it has read each time
 more arrives.
 A command also decides as soon as every pattern has matched or failed,
-without waiting for the end of the read.
+without waiting for the end of the read; only an anchored pattern can
+fail, since one searched for might still match later.
 So
-.Ql .*? [0d 0a]
+.Ql .*? hex [0d 0a]
 matches at the first CR LF, and a greedy
-.Ql .* [0d 0a]
+.Ql .* hex [0d 0a]
 takes everything up to the last CR LF in the read where it first
 matches, as a greedy regular expression takes all of
 .Xr expect 1 Ns 's
@@ -1509,8 +1606,8 @@ looked at it.
 For example, given
 .Bd -literal -offset indent
 match {
-    try [01] { ... }
-    try [01 02 03] { ... }
+    try hex [01] { ... }
+    try hex [01 02 03] { ... }
 }
 .Ed
 .Pp
@@ -1523,12 +1620,21 @@ wins, only
 is consumed, and
 .Ql 02 05
 is left for the next command.
-When nothing matches, the bytes some pattern was still matching are
-consumed, and the byte on which every pattern failed is left.
+The bytes skipped before the match are consumed with it, as in
+.Xr expect 1 .
+When nothing matches, what came is consumed; for patterns that are all
+anchored, the byte on which every one failed is left.
 .Pp
 A command decides by the end of the read in which its first match
 appeared, so unmatched input never builds up: the input buffer only
 holds the rest of the latest read.
+What a command keeps of what came, for a capture, its value or a
+clause's name, is a window of the newest bytes: as long as its longest
+match, however much is skipped before it, or up to its
+.Ic max
+or
+.Fl Fl match-max
+for what came when nothing matched.
 .Ss Cut short
 While waiting for input, an
 .Ic expect
@@ -1625,7 +1731,7 @@ expectb server.expectb socket:inet,stream,tcp,passive 0.0.0.0:8080
 Expect two bytes, the first with its top bit set and the second anywhere
 from a0 to af:
 .Bd -literal -offset indent
-expect [80:80 a0:f0];
+expect hex [80:80 a0:f0];
 .Ed
 .Pp
 Skip a banner line, then expect
@@ -1634,8 +1740,8 @@ or
 .Dq ok ,
 a space and a three-digit status, and the rest of the line:
 .Bd -literal -offset indent
-expect .*? [0d 0a];
-expect ( "OK" | "ok" ) " " [30-39]{3} .*? [0d 0a];
+expect .*? hex [0d 0a];
+expect ( "OK" | "ok" ) " " hex [30-39]{3} .*? hex [0d 0a];
 .Ed
 .Pp
 The
@@ -1672,7 +1778,7 @@ Enhanced <SendExpr>:
 checksum <checksum-type> [<marker-variable>..<marker-variable>] |
 ^<marker-variable>
 .br
-<SendStr> is like [00 11 22]/"text data"
+<SendStr> is like hex [00 11 22]/"text data"
 .br
 Checksum is used in the location where a checksum is to be inserted.
 The
@@ -1694,7 +1800,7 @@ Enhanced <ExpectExpr>
 checksum <checksum-type> [<marker-variable>..<marker-variable>] |
 ^<marker-variable>
 .br
-<ExpectStr> is like [33:44 55 66:77]/"text stuff"
+<ExpectStr> is like hex [33:44 55 66:77]/"text stuff"
 .br
 Checksum computes the checksum from the first <marker-variable> to the
 second <marker-variable>. If the checksum bytes include the checksum

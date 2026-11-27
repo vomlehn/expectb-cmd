@@ -1,6 +1,11 @@
 # expectb-util
 Send/expect utility for testing communication protocols. Conceptually like UNIX/Linux expect(1) but built on libexpectb.
 
+> **Warning:** expectb-cmd is an alpha release. It is not fully tested, it is
+> not feature complete, and it is subject to rapid change. Comments and
+> contributions are encouraged, even at this stage: open an issue at
+> https://github.com/vomlehn/expectb-cmd/issues.
+
 ## License
 
 Licensed under either of the Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/vomlehn/expectb-cmd/blob/main/LICENSE-APACHE)

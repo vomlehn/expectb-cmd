@@ -5,7 +5,7 @@
 use clap::{App, Arg, ArgMatches};
 use libc::{EXIT_FAILURE, EXIT_SUCCESS};
 use std::fs::read_to_string;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::time::Duration;
 use std::{env, process};
 use thiserror::Error;
@@ -13,23 +13,16 @@ use thiserror::Error;
 use libexpectb::cmd::Cmds;
 use libexpectb::debug::set_debug;
 use libexpectb::io::Io;
-use libexpectb::socket::Socket;
-use libexpectb::{Expectb, ExpectbExecutorError};
+use libexpectb::{Ending, Expectb, ExpectbExecutorError};
 use nix::sys::time::TimeSpec;
 
-#[macro_use]
-extern crate lalrpop_util;
-
-use crate::budget::Budget;
-use crate::lexer::Lexer;
-use std::cell::RefCell;
-
-lalrpop_mod!(pub parser); // Synthesized by LALRPOP
-
-mod budget;
-mod lexer;
-mod parser_error;
-mod parsing_error;
+use libexpectb::alloc::MemAlloc;
+use libexpectb::budget::Budget;
+use libexpectb::parse::{
+    compile_with_options, CompileError, CompileOptions, Compiled, Overrides,
+};
+use libexpectb::parser_error;
+use libexpectb::value::Value;
 
 // L = location, T = Tok<'_>, E = Error
 #[derive(Debug, Error)]
@@ -72,13 +65,44 @@ pub enum ExpectbAppError {
 
     #[error(
         "Invalid --max-match-memory value \"{0}\", must be a number of \
-         bytes, which may end in K or M"
+         bytes, which may end in K or M, or \"report\""
     )]
     InvalidMaxMatchMemory(String),
+
+    #[error(
+        "Invalid --expect-tty-max value \"{0}\", must be a positive number \
+         of bytes, which may end in K or M, or \"none\""
+    )]
+    InvalidExpectTtyMax(String),
+
+    #[error("Invalid --var value \"{0}\", must be name=value")]
+    InvalidVar(String),
+
+    #[error(
+        "Invalid --mem-alloc value \"{0}\", must be \"any\" or \
+         \"parsing-only\""
+    )]
+    InvalidMemAlloc(String),
+
+    // Something in the script would allocate while it runs, under
+    // --mem-alloc=parsing-only, found with -n
+    #[error("{0}")]
+    WouldAllocate(String),
+
+    #[error(
+        "Invalid --overrides value \"{0}\", must be \"allow\", \"warn\" \
+         or \"error\""
+    )]
+    InvalidOverrides(String),
 
     // The script's matching commands need more memory than allowed
     #[error("{0}")]
     MatchMemory(String),
+
+    #[error(
+        "The script and the stdio I/O object can't both use standard input"
+    )]
+    StdinTwice,
 
     #[error("Unknown I/O type \"{0}\"")]
     UnknownIoType(String),
@@ -88,9 +112,15 @@ pub enum ExpectbAppError {
 }
 
 // Defaults for command line options
-const DEFAULT_MAX_RETRIES: u32 = 3;
-const DEFAULT_TIMEOUT: f64 = 1.0;
+// As in expect(1): a ten-second timeout, and no limit on reads
+const DEFAULT_MAX_RETRIES: Option<u32> = None;
+const DEFAULT_TIMEOUT: f64 = 10.0;
 const DEFAULT_MAX_MATCH_MEMORY: u64 = 64 * 1024;
+
+/// Count every allocation, so that --mem-alloc=parsing-only can be
+/// checked and -v and memory can report what is allocated
+#[global_allocator]
+static ALLOCATOR: libexpectb::alloc::Counting = libexpectb::alloc::Counting;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -100,7 +130,9 @@ fn main() {
             eprintln!("Final status is an error: {}", e);
             EXIT_FAILURE
         }
-        Ok(_) => EXIT_SUCCESS,
+        Ok(true) => EXIT_SUCCESS,
+        // The script ran exit failure
+        Ok(false) => EXIT_FAILURE,
     };
     process::exit(status);
 }
@@ -111,13 +143,17 @@ fn main() {
 ///
 /// * `args` - The command line, starting with the program name
 ///
+/// # Returns
+///
+/// True if the script succeeded, false if it ran exit failure.
+///
 /// # Errors
 ///
 /// Returns an error if the script can't be read, compiled or executed, or
 /// the command line is invalid.
 fn expectb_app_from_args<'a>(
     args: Vec<&'a str>,
-) -> Result<(), ExpectbAppError> {
+) -> Result<bool, ExpectbAppError> {
     let app = parse_cmdline(&args);
     let invocation = Invocation::from_matches(&app)?;
     let input = read_script(&invocation)?;
@@ -249,24 +285,56 @@ fn parse_and_execute(
     app: &ArgMatches,
     invocation: &Invocation,
     input: &str,
-) -> Result<(), ExpectbAppError> {
+) -> Result<bool, ExpectbAppError> {
     let max_buffer = parse_max_buffer(app.value_of("MAXBUFFER"))?;
     let max_retries = parse_max_retries(app.value_of("MAXRETRIES"))?;
     let timeout = parse_timeout(app.value_of("TIMEOUT"))?;
     let max_match_memory =
         parse_max_match_memory(app.value_of("MAXMATCHMEMORY"))?;
     let verbose = if app.is_present("VERBOSE") { 1 } else { 0 };
-    let (cmds, budget) = compile_with_limit(&input, max_match_memory)?;
+    let variables = parse_vars(app.values_of("VAR"))?;
+    let options = CompileOptions {
+        max_match_memory,
+        overrides: parse_overrides(app.value_of("OVERRIDES"))?,
+    };
+    let compiled = compile_script(&input, &options, &variables)?;
+    let (cmds, budget) = (compiled.cmds, compiled.budget);
 
     for warning in budget.warnings() {
         eprintln!("expectb: warning: {}", warning);
     }
-    if verbose > 0 {
+    for warning in &compiled.warnings {
+        eprintln!("expectb: {}", warning);
+    }
+    // With "report" there is no limit, and the memory used is always
+    // reported. It is known exactly once the script is compiled, so it is
+    // reported before the script runs, and even if it then fails.
+    if verbose > 0 || max_match_memory.is_none() {
         eprintln!("expectb: {}", budget.usage_message());
     }
 
+    let mem_alloc = parse_mem_alloc(app.value_of("MEMALLOC"))?;
     if app.is_present("NOEXECUTE") {
-        return Ok(());
+        // The I/O object isn't made, so only the commands are checked
+        if mem_alloc == MemAlloc::ParsingOnly {
+            let mut wrong = Vec::new();
+            cmds.allocating(&mut wrong);
+            if !wrong.is_empty() {
+                return Err(ExpectbAppError::WouldAllocate(
+                    ExpectbExecutorError::CantKeepParsingOnly(wrong.join("; "))
+                        .to_string(),
+                ));
+            }
+        }
+        return Ok(true);
+    }
+
+    // With stdio, standard input and output are the conversation, so the
+    // script can't also be read from standard input, and the conversation
+    // isn't copied to standard output as well
+    let stdio = invocation.io.split(':').next() == Some("stdio");
+    if stdio && invocation.cmdfile == Some("-") {
+        return Err(ExpectbAppError::StdinTwice);
     }
 
     let args = invocation.io_args.clone();
@@ -274,14 +342,44 @@ fn parse_and_execute(
 
     let io = make_io(invocation.io, args)?;
 
-    run(Expectb::new(
+    let expect_tty_max = parse_expect_tty_max(app.value_of("EXPECTTTYMAX"))?;
+    let mut expectb = Expectb::new(
         max_buffer,
         max_retries,
         timeout,
         verbose,
         io,
         cmds,
-    ))
+        mem_alloc,
+    )
+    .map_err(ExpectbAppError::ExecutionFailed)?;
+    expectb.set_max_match_memory(max_match_memory);
+    expectb.set_expect_tty_max(expect_tty_max);
+    // As in expect(1), whose log_user is 1 until a script says otherwise,
+    // the conversation is shown; "config log_user = 0;" turns it off
+    expectb.set_log_user(!stdio);
+    run(expectb, app.is_present("INTERACT"), verbose > 0)
+}
+
+/// Parse the --mem-alloc value.
+///
+/// # Arguments
+///
+/// * `value` - The value given, if any
+///
+/// # Returns
+///
+/// When memory may be allocated; at any time if no value is given.
+///
+/// # Errors
+///
+/// Returns `InvalidMemAlloc` for a value that isn't one.
+fn parse_mem_alloc(value: Option<&str>) -> Result<MemAlloc, ExpectbAppError> {
+    match value {
+        None | Some("any") => Ok(MemAlloc::Any),
+        Some("parsing-only") => Ok(MemAlloc::ParsingOnly),
+        Some(other) => Err(ExpectbAppError::InvalidMemAlloc(other.to_string())),
+    }
 }
 
 fn parse_cmdline(args: &[&str]) -> ArgMatches {
@@ -302,6 +400,17 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .takes_value(false)
              .short('n')
              .long("no-execute"))
+        .arg(Arg::with_name("EXPECTTTYMAX")
+             .help("Longest line expect_tty and expect_tty_secret take (bytes, \
+                 may end in K or M, or \"none\", the default, for no limit)")
+             .value_name("expect-tty-max")
+             .takes_value(true)
+             .long("expect-tty-max"))
+        .arg(Arg::with_name("INTERACT")
+             .help("Once the script has run successfully, connect the \
+                 terminal to the I/O object until the other end closes")
+             .takes_value(false)
+             .long("interact"))
         .arg(Arg::with_name("MAXBUFFER")
              .help("Size of a read, and of the input buffer (integer, \
                  default 4096, or 65536 for a datagram socket)")
@@ -311,18 +420,21 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .long("max-buffer"))
         .arg(Arg::with_name("MAXMATCHMEMORY")
              .help("Most memory expect and match commands may use \
-                 (bytes, may end in K or M, default 64K)")
+                 (bytes, may end in K or M, default 64K), or \"report\" \
+                 for no limit and a report of what is used")
              .value_name("max-match-memory")
              .takes_value(true)
              .long("max-match-memory"))
         .arg(Arg::with_name("MAXRETRIES")
-             .help("Maximum number of retries (integer or \"none\", default 3)")
+             .help("Maximum number of reads one expect or match may issue \
+                 (integer or \"none\", the default, as in expect(1))")
              .value_name("max-retries")
             .takes_value(true)
             .short('r')
             .long("max-retries"))
         .arg(Arg::with_name("TIMEOUT")
-             .help("Read timeout (float or \"none\", default 1.0")
+             .help("Seconds one expect or match waits (float or \"none\", \
+                 default 10, as in expect(1))")
              .value_name("timeout")
             .takes_value(true)
             .short('t')
@@ -351,6 +463,27 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
                  I/O type and its arguments")
              .value_name("args")
              .multiple(true))
+        .arg(Arg::with_name("VAR")
+             .help("Start the script with the variable $name set to value \
+                 (repeatable)")
+             .value_name("name=value")
+             .takes_value(true)
+             .multiple_occurrences(true)
+             .number_of_values(1)
+             .long("var"))
+        .arg(Arg::with_name("MEMALLOC")
+             .help("When memory may be allocated: \"any\", the default, or \
+                 \"parsing-only\", only until the script starts running")
+             .value_name("when")
+             .takes_value(true)
+             .long("mem-alloc"))
+        .arg(Arg::with_name("OVERRIDES")
+             .help("What binding a name in a block inside one where it is \
+                 already bound, as a --var is, does: \"allow\", the \
+                 default, \"warn\" or \"error\"")
+             .value_name("overrides")
+             .takes_value(true)
+             .long("overrides"))
         .get_matches_from(args);
     set_debug(app.is_present("DEBUG"));
     libexpectb::debug!("Command line {:?}", args);
@@ -383,7 +516,7 @@ fn parse_max_buffer(
 }
 
 /// Parse the --max-match-memory value: a number of bytes, which may end
-/// in K (times 1024) or M (times 1024 * 1024).
+/// in K (times 1024) or M (times 1024 * 1024), or "report", for no limit.
 ///
 /// # Arguments
 ///
@@ -391,14 +524,18 @@ fn parse_max_buffer(
 ///
 /// # Returns
 ///
-/// The number of bytes; the default is 64K.
+/// The number of bytes, or None for "report"; the default is 64K.
 ///
 /// # Errors
 ///
-/// Returns `InvalidMaxMatchMemory` if the value isn't a number of bytes.
-fn parse_max_match_memory(value: Option<&str>) -> Result<u64, ExpectbAppError> {
+/// Returns `InvalidMaxMatchMemory` if the value isn't a number of bytes or
+/// "report".
+fn parse_max_match_memory(
+    value: Option<&str>,
+) -> Result<Option<u64>, ExpectbAppError> {
     let value = match value {
-        None => return Ok(DEFAULT_MAX_MATCH_MEMORY),
+        None => return Ok(Some(DEFAULT_MAX_MATCH_MEMORY)),
+        Some("report") => return Ok(None),
         Some(value) => value,
     };
     let (digits, scale) = match value.strip_suffix(['K', 'k']) {
@@ -412,18 +549,46 @@ fn parse_max_match_memory(value: Option<&str>) -> Result<u64, ExpectbAppError> {
         .parse::<u64>()
         .ok()
         .and_then(|bytes| bytes.checked_mul(scale))
+        .map(Some)
         .ok_or_else(|| {
             ExpectbAppError::InvalidMaxMatchMemory(value.to_string())
         })
 }
 
+/// Parse the --expect-tty-max value: a number of bytes, which may end in K
+/// or M, or "none" for no limit, the default.
+///
+/// # Arguments
+///
+/// * `value` - The option's value, if given
+///
+/// # Returns
+///
+/// The number of bytes, or None for no limit.
+///
+/// # Errors
+///
+/// Returns `InvalidExpectTtyMax` if the value isn't a number of bytes or
+/// "none".
+fn parse_expect_tty_max(
+    value: Option<&str>,
+) -> Result<Option<usize>, ExpectbAppError> {
+    match value {
+        None | Some("none") => Ok(None),
+        Some(value) => match parse_max_match_memory(Some(value)) {
+            Ok(Some(n)) if n > 0 => Ok(Some(n as usize)),
+            _ => Err(ExpectbAppError::InvalidExpectTtyMax(value.to_string())),
+        },
+    }
+}
+
 // Parse the --max-retries value: an integer or "none" for no limit. The
-// default is 3.
+// default is no limit, as in expect(1).
 fn parse_max_retries(
     value: Option<&str>,
 ) -> Result<Option<u32>, ExpectbAppError> {
     match value {
-        None => Ok(Some(DEFAULT_MAX_RETRIES)),
+        None => Ok(DEFAULT_MAX_RETRIES),
         Some("none") => Ok(None),
         Some(value) => match value.parse::<u32>() {
             Ok(max_retries) => Ok(Some(max_retries)),
@@ -435,7 +600,7 @@ fn parse_max_retries(
 }
 
 // Parse the --timeout value: a positive number of seconds or "none" to wait
-// forever. The default is 1.0.
+// forever. The default is 10, as in expect(1).
 fn parse_timeout(
     value: Option<&str>,
 ) -> Result<Option<TimeSpec>, ExpectbAppError> {
@@ -474,7 +639,8 @@ fn parse_timeout(
 ///
 /// Returns an error if the script doesn't parse or needs too much memory.
 pub fn compile(input: &str) -> Result<Cmds, ExpectbAppError> {
-    compile_with_limit(input, DEFAULT_MAX_MATCH_MEMORY).map(|(cmds, _)| cmds)
+    compile_with_limit(input, Some(DEFAULT_MAX_MATCH_MEMORY))
+        .map(|(cmds, _)| cmds)
 }
 
 /// Compile a script. The memory each expect and match needs is worked
@@ -484,7 +650,7 @@ pub fn compile(input: &str) -> Result<Cmds, ExpectbAppError> {
 /// # Arguments
 ///
 /// * `input` - The text of the script
-/// * `limit` - The most bytes the matcher may use
+/// * `limit` - The most bytes the matcher may use, or None for no limit
 ///
 /// # Returns
 ///
@@ -497,23 +663,107 @@ pub fn compile(input: &str) -> Result<Cmds, ExpectbAppError> {
 /// script needs, if that is more than the limit.
 pub fn compile_with_limit(
     input: &str,
-    limit: u64,
+    limit: Option<u64>,
 ) -> Result<(Cmds, Budget), ExpectbAppError> {
-    let lexer = Lexer::new(&input);
-    let budget = RefCell::new(Budget::new(limit));
+    libexpectb::parse::compile_with_limit(input, limit).map_err(app_error)
+}
 
-    let parser = parser::ProgramParser::new();
-    let cmds = match parser.parse(&budget, lexer) {
-        Err(e) => return Err(ExpectbAppError::ParseError(e.to_string())),
-        Ok(Err(e)) => return Err(ExpectbAppError::ParserError(e)),
-        Ok(Ok(cmds)) => cmds,
-    };
+/// Compile a script with options, starting with the variables given.
+///
+/// # Arguments
+///
+/// * `input`     - The text of the script
+/// * `options`   - How to compile it
+/// * `variables` - Each variable's name and value
+///
+/// # Returns
+///
+/// The compiled script.
+///
+/// # Errors
+///
+/// As compile_with_limit(), or a ParseError for a bad name or a name
+/// overriding another when the options make that an error.
+pub fn compile_script(
+    input: &str,
+    options: &CompileOptions,
+    variables: &[(&str, Value)],
+) -> Result<Compiled, ExpectbAppError> {
+    compile_with_options(input, options, variables).map_err(app_error)
+}
 
-    let budget = budget.into_inner();
-    if !budget.fits() {
-        return Err(ExpectbAppError::MatchMemory(budget.over_message()));
+/// Turn an error from compiling into one of expectb's.
+///
+/// # Arguments
+///
+/// * `e` - The error
+///
+/// # Returns
+///
+/// The error.
+fn app_error(e: CompileError) -> ExpectbAppError {
+    match e {
+        CompileError::Parse(e) => ExpectbAppError::ParseError(e),
+        CompileError::Parser(e) => ExpectbAppError::ParserError(e),
+        CompileError::MatchMemory(e) => ExpectbAppError::MatchMemory(e),
+        CompileError::Resolve(e) => ExpectbAppError::ParseError(e),
+        e @ CompileError::BadVariable(_) => {
+            ExpectbAppError::ParseError(e.to_string())
+        }
     }
-    Ok((cmds, budget))
+}
+
+/// Parse the --var values, each name=value, into the variables the
+/// script starts with, holding the value's bytes.
+///
+/// # Arguments
+///
+/// * `values` - The values given, if any
+///
+/// # Returns
+///
+/// Each variable's name and value.
+///
+/// # Errors
+///
+/// Returns `InvalidVar` for a value with no "=".
+fn parse_vars<'a>(
+    values: Option<clap::Values<'a>>,
+) -> Result<Vec<(&'a str, Value)>, ExpectbAppError> {
+    let mut variables = Vec::new();
+    for var in values.into_iter().flatten() {
+        match var.split_once('=') {
+            Some((name, value)) => {
+                variables.push((name, Value::Bytes(value.as_bytes().to_vec())))
+            }
+            None => return Err(ExpectbAppError::InvalidVar(var.to_string())),
+        }
+    }
+    Ok(variables)
+}
+
+/// Parse the --overrides value.
+///
+/// # Arguments
+///
+/// * `value` - The value given, if any
+///
+/// # Returns
+///
+/// What overriding a name does; allowing it if no value is given.
+///
+/// # Errors
+///
+/// Returns `InvalidOverrides` for a value that isn't one.
+fn parse_overrides(value: Option<&str>) -> Result<Overrides, ExpectbAppError> {
+    match value {
+        None | Some("allow") => Ok(Overrides::Allow),
+        Some("warn") => Ok(Overrides::Warn),
+        Some("error") => Ok(Overrides::Error),
+        Some(other) => {
+            Err(ExpectbAppError::InvalidOverrides(other.to_string()))
+        }
+    }
 }
 
 // This parses off the I/O type and an associated specifiers
@@ -536,38 +786,49 @@ fn make_io(
     io_info: &str,
     args: Vec<&str>,
 ) -> Result<Box<dyn Io>, ExpectbAppError> {
-    let (io_type, io_attrs) = match io_info.find(':') {
-        None => (io_info, Vec::<&str>::new()),
-        Some(pos) => {
-            let mut trimmed_attrs =
-                io_info[pos + 1..].split(',').collect::<Vec<&str>>();
-            for i in 0..trimmed_attrs.len() {
-                let old_attr = trimmed_attrs[i].trim();
-                trimmed_attrs[i] = &old_attr;
-            }
-            (&io_info[..pos], trimmed_attrs)
+    let io_type = io_info.split(':').next().unwrap_or(io_info);
+    libexpectb::io::open(io_info, &args).map_err(|e| match e {
+        ExpectbExecutorError::UnknownIoType(t) => {
+            ExpectbAppError::UnknownIoType(t)
         }
-    };
-    libexpectb::debug!(
-        "I/O type {} attributes {:?} arguments {:?}",
-        io_type,
-        io_attrs,
-        args
-    );
-
-    let io_res = match io_type {
-        "socket" => Socket::new(&io_attrs, &args),
-        _ => return Err(ExpectbAppError::UnknownIoType(io_type.to_string())),
-    };
-
-    io_res.map_err(|e| ExpectbAppError::IoCreateFailed(io_type.to_string(), e))
+        e => ExpectbAppError::IoCreateFailed(io_type.to_string(), e),
+    })
 }
 
-fn run<'input>(mut expectb: Expectb) -> Result<(), ExpectbAppError> {
-    match expectb.execute() {
-        Err(e) => Err(ExpectbAppError::ExecutionFailed(e)),
-        Ok(_) => Ok(()),
+/// Run the script and, if it succeeds and `interact` is set, hand the I/O
+/// object to the user, as expect(1)'s interact does.
+///
+/// # Arguments
+///
+/// * `expectb`  - The script, ready to run
+/// * `interact` - True to start an interactive session after the script
+/// * `verbose`  - True to report the memory allocated once it has run,
+///                whether it succeeds or fails
+///
+/// # Errors
+///
+/// Returns the error of the script, or of the interactive session.
+fn run(
+    mut expectb: Expectb,
+    interact: bool,
+    verbose: bool,
+) -> Result<bool, ExpectbAppError> {
+    let result = expectb.execute();
+    if verbose {
+        let mut err = io::stderr();
+        let _ = write!(err, "expectb: memory: ");
+        let _ = expectb.write_memory_report(&mut err, "while it ran");
+        let _ = writeln!(err);
     }
+    let ending = result.map_err(ExpectbAppError::ExecutionFailed)?;
+    // A script that ends with exit doesn't start a session, as in
+    // expect(1), where exit comes after interact
+    if interact && ending == Ending::Completed {
+        expectb
+            .interact()
+            .map_err(ExpectbAppError::ExecutionFailed)?;
+    }
+    Ok(ending.success())
 }
 
 #[derive(Error, Debug)]
@@ -1161,6 +1422,15 @@ mod tests {
     use super::{compile, ExpectbAppError, Invocation};
 
     // Compile input and return the commands as a string
+    fn compile_to_string_unresolved(input: &str) -> String {
+        // Bind every name the snippets use first, so that they resolve
+        let prefix = "$y = [00]; $a = [00]; $s = [00]; $t = [00]; \
+            $b = [00]; $w = [00]; ";
+        let cmds = compile(&format!("{}{}", prefix, input))
+            .unwrap_or_else(|e| panic!("{}: {}", input, e));
+        cmds.to_string()
+    }
+
     fn compile_to_string(input: &str) -> String {
         match compile(input) {
             Err(e) => panic!("compile of {:?} failed: {}", input, e),
@@ -1255,7 +1525,10 @@ mod tests {
     /// # Returns
     ///
     /// The result of running the script.
-    fn run_cmdline(args: &[&str], script: &str) -> Result<(), ExpectbAppError> {
+    fn run_cmdline(
+        args: &[&str],
+        script: &str,
+    ) -> Result<bool, ExpectbAppError> {
         let mut cmdline = vec!["expectb"];
         cmdline.extend_from_slice(args);
         let app = super::parse_cmdline(&cmdline);
@@ -1288,7 +1561,7 @@ mod tests {
                     commands: vec![],
                     cmdfile: Some("script"),
                     io: "socket",
-                    io_args: vec!["a", "b"]
+                    io_args: vec!["a", "b"],
                 }
             );
         });
@@ -1308,7 +1581,7 @@ mod tests {
                         commands: vec![],
                         cmdfile: Some("script"),
                         io: "socket",
-                        io_args: vec!["a"]
+                        io_args: vec!["a"],
                     }
                 );
             });
@@ -1329,7 +1602,7 @@ mod tests {
                         commands: vec!["send \"a\";", "exit success;"],
                         cmdfile: None,
                         io: "socket",
-                        io_args: vec!["x"]
+                        io_args: vec!["x"],
                     }
                 );
             },
@@ -1496,7 +1769,7 @@ mod tests {
     #[test]
     fn test_parse_max_retries() {
         use super::parse_max_retries;
-        assert_eq!(parse_max_retries(None).unwrap(), Some(3));
+        assert_eq!(parse_max_retries(None).unwrap(), None);
         assert_eq!(parse_max_retries(Some("7")).unwrap(), Some(7));
         assert_eq!(parse_max_retries(Some("none")).unwrap(), None);
         assert!(matches!(
@@ -1514,7 +1787,7 @@ mod tests {
         use super::parse_timeout;
         assert_eq!(
             Duration::from(parse_timeout(None).unwrap().unwrap()),
-            Duration::from_secs(1)
+            Duration::from_secs(10)
         );
         assert_eq!(
             Duration::from(parse_timeout(Some("2.5")).unwrap().unwrap()),
@@ -1552,8 +1825,12 @@ mod tests {
         assert_eq!(cmds.len(), 1);
     }
 
+    use libexpectb::alloc::MemAlloc;
+    use libexpectb::cmd::{Cmds, ExitStatus};
     use libexpectb::io::{Input, Io, Output};
-    use libexpectb::{Expectb, ExpectbExecutorError};
+    use libexpectb::parse::CompileOptions;
+    use libexpectb::value::Value;
+    use libexpectb::{Ending, Expectb, ExpectbExecutorError};
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -1565,6 +1842,8 @@ mod tests {
         input: VecDeque<Option<Vec<u8>>>,
         output: Rc<RefCell<Vec<u8>>>,
         reads: Rc<RefCell<usize>>,
+        // The timeout each read was given
+        timeouts: Rc<RefCell<Vec<Option<Duration>>>>,
     }
 
     impl Input for MockIo {
@@ -1573,9 +1852,10 @@ mod tests {
         fn read(
             &mut self,
             buf: &mut [u8],
-            _timeout: Option<Duration>,
+            timeout: Option<Duration>,
         ) -> Result<Option<usize>, ExpectbExecutorError> {
             *self.reads.borrow_mut() += 1;
+            self.timeouts.borrow_mut().push(timeout);
             match self.input.pop_front() {
                 None => Ok(Some(0)),    // End of input
                 Some(None) => Ok(None), // Timeout
@@ -1597,30 +1877,724 @@ mod tests {
     impl Io for MockIo {}
 
     struct RunResult {
-        result: Result<(), ExpectbExecutorError>,
+        result: Result<Ending, ExpectbExecutorError>,
         output: Vec<u8>,
         reads: usize,
+        timeouts: Vec<Option<Duration>>,
     }
 
     // Compile and execute a script with the given input chunks
     fn run(script: &str, input: Vec<Option<&[u8]>>) -> RunResult {
+        run_cmds(compile(script).unwrap(), input)
+    }
+
+    // Execute compiled commands with the given input chunks
+    fn run_cmds(cmds: Cmds, input: Vec<Option<&[u8]>>) -> RunResult {
         let output = Rc::new(RefCell::new(Vec::<u8>::new()));
         let reads = Rc::new(RefCell::new(0));
+        let timeouts = Rc::new(RefCell::new(Vec::new()));
         let io = MockIo {
             input: input.into_iter().map(|c| c.map(|c| c.to_vec())).collect(),
             output: output.clone(),
             reads: reads.clone(),
+            timeouts: timeouts.clone(),
         };
-        let cmds = compile(script).unwrap();
-        let mut expectb =
-            Expectb::new(None, Some(3), None, 0, Box::new(io), cmds);
+        let mut expectb = Expectb::new(
+            None,
+            Some(3),
+            None,
+            0,
+            Box::new(io),
+            cmds,
+            MemAlloc::Any,
+        )
+        .unwrap();
         let result = expectb.execute();
         let output = output.borrow().clone();
         let reads = *reads.borrow();
+        let timeouts = timeouts.borrow().clone();
         RunResult {
             result,
             output,
             reads,
+            timeouts,
+        }
+    }
+
+    #[test]
+    fn test_end_anchor_matches_at_end_of_read() {
+        // The $ in the banner is followed by more, so only the last one,
+        // at the end of the read, is the prompt
+        let r = run(
+            "expect .*? \"$ \" $; send [aa];",
+            vec![Some(b"motd $ more\r\n$ ")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+        assert_eq!(r.reads, 1);
+    }
+
+    #[test]
+    fn test_end_anchor_across_reads() {
+        // The first read ends with "x" after the "$ ", so the prompt only
+        // matches at the end of the second
+        let r = run(
+            "expect .*? \"$ \" $; send [aa];",
+            vec![Some(b"$ x"), Some(b"\r\n$ ")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+        assert_eq!(r.reads, 2);
+    }
+
+    #[test]
+    fn test_end_anchor_fails_when_more_follows() {
+        let r = run("expect \"ab\" $;", vec![Some(b"abc")]);
+        assert!(
+            matches!(r.result, Err(ExpectbExecutorError::ExpectMismatch(..))),
+            "{:?}",
+            r.result
+        );
+        let r = run("expect \"ab\" $; send [aa];", vec![Some(b"ab")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+    }
+
+    #[test]
+    fn test_end_anchor_then_byte_never_matches() {
+        let r = run("expect \"a\" $ \"b\";", vec![Some(b"a"), Some(b"b")]);
+        assert!(r.result.is_err(), "{:?}", r.result);
+    }
+
+    #[test]
+    fn test_capture_and_send() {
+        let r = run(
+            "$r = expect \"OK\" [0d 0a]; send [3e] $r;",
+            vec![Some(b"OK\r\n")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b">OK\r\n");
+    }
+
+    #[test]
+    fn test_capture_needs_a_limit() {
+        assert!(compile("$l = expect .*? [0d 0a];").is_err());
+        assert!(compile("$l = unbounded expect .*? [0d 0a];").is_ok());
+        assert!(compile("$l = expect .{0,80}? [0d 0a];").is_ok());
+    }
+
+    #[test]
+    fn test_names_are_checked() {
+        assert!(compile("send $nobody;").is_err());
+        assert!(compile("loop { $x = \"a\"; break; } send $x;").is_err());
+        assert!(compile("$x = \"a\"; loop { send $x; break; }").is_ok());
+        assert!(compile("$p = pattern \"a\"; send $p;").is_err());
+        assert!(compile("call no_such_function();").is_err());
+        assert!(compile("$c = call crc16_ibm_3740(\"x\");").is_err());
+        assert!(compile("$c = call crc16_ibm_3740(\"x\", be);").is_ok());
+    }
+
+    #[test]
+    fn test_kinds_of_value() {
+        let script = "$r = expect \"ab\"; \
+            if $r == timeout { send [01]; } \
+            else if $r == eof { send [02]; } \
+            else if $r == nomatch { $b = call received($r); send [03] $b; } \
+            else { send [04] $r; }";
+        assert_eq!(run(script, vec![None]).output, vec![1]);
+        assert_eq!(run(script, vec![]).output, vec![2]);
+        assert_eq!(run(script, vec![Some(b"ax")]).output, b"\x03a");
+        assert_eq!(run(script, vec![Some(b"ab")]).output, b"\x04ab");
+    }
+
+    #[test]
+    fn test_assigned_match() {
+        let script = "$m = match { try $s = [10:f0] . { send [aa] $s; } \
+            otherwise { send [cc]; } } \
+            if $m == nomatch { send [dd]; } else if $m == timeout { send [ee]; }";
+        let r = run(script, vec![Some(&[0x12, 0x34])]);
+        assert_eq!(r.output, vec![0xaa, 0x12, 0x34]);
+        // otherwise runs for nomatch, then the value is nomatch
+        let r = run(script, vec![Some(&[0x55])]);
+        assert_eq!(r.output, vec![0xcc, 0xdd]);
+        // a timeout doesn't run otherwise
+        let r = run(script, vec![None]);
+        assert_eq!(r.output, vec![0xee]);
+    }
+
+    #[test]
+    fn test_crc_calls() {
+        let r = run(
+            "$c = call crc16_ibm_3740(\"123456789\", be); send $c;",
+            vec![],
+        );
+        assert_eq!(r.output, vec![0x29, 0xb1]);
+        let r = run(
+            "crc mine { width 16; polynomial 0x1021; init 0xffff; \
+             reflect_data false; reflect_remainder false; final_xor 0; } \
+             $c = call mine(\"123456789\", le); send $c;",
+            vec![],
+        );
+        assert_eq!(r.output, vec![0xb1, 0x29]);
+        // A CRC can't take a built-in's name, and needs every parameter
+        assert!(compile(
+            "crc received { width 8; polynomial 7; init 0; \
+            reflect_data false; reflect_remainder false; final_xor 0; }"
+        )
+        .is_err());
+        assert!(compile("crc short { width 8; }").is_err());
+    }
+
+    #[test]
+    fn test_names_in_patterns() {
+        let r = run(
+            "$p = pattern \"a\" | \"b\"; $x = \"c\"; expect $p $x; send [01];",
+            vec![Some(b"bc")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![1]);
+        // A pattern is reused until the name is bound again
+        let r = run(
+            "$p = pattern \"a\"; expect $p; $p = pattern \"b\"; expect $p; \
+             send [01];",
+            vec![Some(b"ab")],
+        );
+        assert_eq!(r.output, vec![1]);
+    }
+
+    #[test]
+    fn test_loop_values() {
+        let r = run("$v = loop { break \"done\"; } send $v;", vec![]);
+        assert_eq!(r.output, b"done");
+        assert!(compile("$v = loop { break; }").is_err());
+        assert!(compile("loop { break \"x\"; }").is_err());
+    }
+
+    #[test]
+    fn test_config_get_and_settings() {
+        // run() gives no timeout and three reads
+        let r = run(
+            "$t = config timeout; $n = config max_retries; \
+             if $t == none { if $n == 3 { send [01]; } }",
+            vec![],
+        );
+        assert_eq!(r.output, vec![1]);
+        assert!(compile("$x = config nonsense;").is_err());
+        let r = run(
+            "$u = config user; $h = config host; \
+             if $u == [] { send [01]; } if $h == [] { send [02]; } send [03];",
+            vec![],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![3]);
+        let r = run(
+            "config nocase = 1; expect \"abc\"; send [01];",
+            vec![Some(b"ABC")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        // Pacing waits for values of several elements, from XTCE
+        assert!(compile("config send_slow = 1 0.001;").is_err());
+        assert!(compile("config send_human = 1 1 1 0 1;").is_err());
+    }
+
+    #[test]
+    fn test_within() {
+        // within is the command's timeout, and config's is used again
+        // after it
+        let r = run(
+            "config timeout = 7; expect within 0.5 \"a\"; expect \"b\";",
+            vec![Some(b"a"), Some(b"b")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        let secs: Vec<f64> = r
+            .timeouts
+            .iter()
+            .map(|t| t.unwrap().as_secs_f64())
+            .collect();
+        assert!(secs[0] <= 0.5 && secs[0] > 0.4, "{:?}", secs);
+        assert!(secs[1] > 6.9, "{:?}", secs);
+        let r = run(
+            "match within 2 { try \"a\" { send [01]; } } \
+             $x = match within 3 peek { try \"b\" { } }",
+            vec![Some(b"a"), Some(b"b")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert!(r.timeouts[0].unwrap().as_secs_f64() > 1.9);
+        assert!(r.timeouts[1].unwrap().as_secs_f64() > 2.9);
+        for bad in [
+            "expect within 0 \"a\";",
+            "expect within -1 \"a\";",
+            "expect within \"a\";",
+            "expect within 1 within 2 \"a\";",
+            "expect peek peek \"a\";",
+            "expect within 1 continue;",
+        ] {
+            assert!(compile(bad).is_err(), "{}", bad);
+        }
+        assert_eq!(
+            compile("expect peek within 1.5 \"a\";")
+                .unwrap()
+                .to_string(),
+            "expect within 1.5 peek [61];"
+        );
+    }
+
+    #[test]
+    fn test_peek() {
+        // What peek matched is seen again by the next command, and what
+        // came after it too
+        let r = run(
+            "expect peek \"ab\"; expect \"abc\"; send [01];",
+            vec![Some(b"abc")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![1]);
+        // A match that spans reads is put back whole
+        let r = run(
+            "expect peek \"abcd\"; $x = expect \"abcdef\"; send $x;",
+            vec![Some(b"ab"), Some(b"cd"), Some(b"ef")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"abcdef");
+        // In a match, the winner's match is left, and an assigned one
+        // still gives it as its value
+        let r = run(
+            "$m = match peek { try \"x\" { } try \"ab\" { } } \
+             send $m; expect \"ab\"; send [01];",
+            vec![Some(b"ab")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"ab\x01");
+        // Nothing matched leaves nothing to give back, and the input is
+        // left as without peek
+        let r = run(
+            "match peek { try \"x\" { } otherwise { send [02]; } } \
+             expect \"ay\"; send [01];",
+            vec![Some(b"ay")],
+        );
+        assert_eq!(r.output, vec![2, 1], "{:?}", r.result);
+        // What peek keeps must be bounded, as a capture must
+        assert!(compile("expect peek .*? \"$ \";").is_err());
+        assert!(compile("unbounded expect peek .*? \"$ \";").is_ok());
+        assert!(compile("match peek { try .* { } }").is_err());
+        assert!(compile("unbounded match peek { try .* { } }").is_ok());
+        assert!(compile("expect peek .{0,200}? \"$ \";").is_ok());
+    }
+
+    #[test]
+    fn test_match_timeout_eof() {
+        // A timeout runs timeout, the end of the input eof, and otherwise
+        // what neither has a clause for
+        let script = "match { try \"a\" { send [01]; } \
+            timeout { send [0f]; } eof { send [0e]; } otherwise { send [00]; } }";
+        assert_eq!(run(script, vec![None, None, None]).output, vec![0x0f]);
+        assert_eq!(run(script, vec![]).output, vec![0x0e]);
+        assert_eq!(run(script, vec![Some(b"x")]).output, vec![0]);
+        assert_eq!(run(script, vec![Some(b"a")]).output, vec![1]);
+        // Without its own clause, otherwise runs for a timeout, as before
+        let script = "match { try \"a\" { } eof { send [0e]; } \
+            otherwise { send [00]; } }";
+        assert_eq!(run(script, vec![None, None, None]).output, vec![0]);
+        // Any order; expect continue works in them, as in otherwise
+        let script = "match { try \"ok\" { send [01]; } \
+            eof { send [0e]; } timeout { send [0d]; expect continue; } }";
+        let r = run(script, vec![None, Some(b"ok")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0x0d, 1]);
+        // The match's own clause comes before expect_after's
+        let script = "expect_after { timeout { send [0a]; } } \
+            match { try \"a\" { } timeout { send [0f]; } }";
+        assert_eq!(run(script, vec![None, None, None]).output, vec![0x0f]);
+        // An assigned match runs its clause, and its value is still the
+        // timeout or eof
+        let script = "$m = match { try \"a\" { } eof { send [0e]; } } \
+            if $m == eof { send [01]; }";
+        assert_eq!(run(script, vec![]).output, vec![0x0e, 1]);
+        for bad in [
+            "match { try \"a\" { } timeout { } timeout { } }",
+            "match { try \"a\" { } eof { } eof { } }",
+            "match { try \"a\" { } otherwise { } otherwise { } }",
+            "match { timeout { } }",
+            "match { try \"a\" { } timeout { } try \"b\" { } }",
+        ] {
+            assert!(compile(bad).is_err(), "{}", bad);
+        }
+        assert_eq!(
+            compile(
+                "match { try \"a\" { } otherwise { } eof { } timeout { } }"
+            )
+            .unwrap()
+            .to_string(),
+            "match { try [61] {} timeout {} eof {} otherwise {} }"
+        );
+    }
+
+    #[test]
+    fn test_mem_alloc() {
+        let app = |args: &[&str]| {
+            let mut all = vec!["expectb"];
+            all.extend_from_slice(args);
+            super::expectb_app_from_args(all)
+        };
+        // A script that allocates nothing runs, checked, on a file
+        let r = app(&[
+            "--mem-alloc=parsing-only",
+            "-c",
+            "send \"hi\"; if [01] == [01] { memory; } loop { break; }",
+            "file",
+            "/dev/null",
+            "/dev/null",
+        ]);
+        assert!(matches!(r, Ok(true)), "{:?}", r);
+        // One that would is refused before it runs, and by -n
+        for n in [false, true] {
+            let mut args = vec!["--mem-alloc=parsing-only"];
+            if n {
+                args.push("-n");
+            }
+            args.extend_from_slice(&[
+                "-c",
+                "$x = \"a\";",
+                "file",
+                "/dev/null",
+                "/dev/null",
+            ]);
+            let e = app(&args).unwrap_err().to_string();
+            assert!(
+                e.contains("the assignment to $x at line 1"),
+                "{}: {}",
+                n,
+                e
+            );
+        }
+        // Under any, the same script runs
+        let r = app(&["-c", "$x = \"a\";", "file", "/dev/null", "/dev/null"]);
+        assert!(matches!(r, Ok(true)), "{:?}", r);
+        let r = app(&["--mem-alloc=never", "-c", "", "file", "/dev/null"]);
+        assert!(r.is_err());
+        assert_eq!(compile("memory;").unwrap().to_string(), "memory;");
+    }
+
+    #[test]
+    fn test_control() {
+        assert_eq!(
+            compile("control io tty|fd break;").unwrap().to_string(),
+            "control io tty|fd break;"
+        );
+        // Checked against each type's actions when parsed
+        for bad in [
+            "control io socket break;",
+            "control io tty|socket break;",
+            "control io serial break;",
+            "control io tty|tty break;",
+            "control io tty break 1;",
+            "control io tty;",
+            "control io break;",
+            "control tty break;",
+            "send break;",
+        ] {
+            assert!(compile(bad).is_err(), "{}", bad);
+        }
+        let e = match compile("control io pipe break;") {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("break on a pipe compiled"),
+        };
+        assert!(
+            e.contains("the pipe I/O type has no action \"break\""),
+            "{}",
+            e
+        );
+        // An I/O object of another type fails before anything runs,
+        // naming the line; MockIo has no type
+        let r = run("send [01];\ncontrol io tty break;", vec![]);
+        let e = r.result.as_ref().unwrap_err().to_string();
+        assert!(e.contains("line 2: control io tty break"), "{}", e);
+        assert!(e.contains("not tty"), "{}", e);
+        assert!(r.output.is_empty());
+    }
+
+    #[test]
+    fn test_exit_numbers() {
+        let r = run("exit 0;", vec![]);
+        assert_eq!(r.result.unwrap(), Ending::Exited(ExitStatus::Success));
+        let r = run("exit 3;", vec![]);
+        assert_eq!(r.result.unwrap(), Ending::Exited(ExitStatus::Failure));
+    }
+
+    #[test]
+    fn test_env() {
+        // HOME is set in any environment cargo runs tests in
+        let home = std::env::var("HOME").unwrap();
+        let r = run("$h = env \"HOME\"; send $h;", vec![]);
+        assert_eq!(r.output, home.as_bytes());
+        assert!(compile("$x = env \"EXPECTB_NO_SUCH_VARIABLE_SET\";").is_err());
+    }
+
+    #[test]
+    fn test_log_file() {
+        let dir = std::env::temp_dir()
+            .join(format!("expectb-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        let script = format!(
+            "config log_user = 0; config log_file = \"{}\"; expect \"hi\"; \
+             config log_file = none; expect \"x\";",
+            log.display()
+        );
+        let r = run(&script, vec![Some(b"hi"), Some(b"x")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(std::fs::read(&log).unwrap(), b"hi");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_new_syntax_displays() {
+        for script in [
+            "$x = [01] \"ab\" $y;",
+            "if $a == timeout { send [01]; } else { send [02]; }",
+            "println \"seq \" $s text($t);",
+            "send_tty \"done\";",
+            "$p = expect_tty;",
+            "$p = expect_tty_secret \"Password: \";",
+            "$c = call crc16_ibm_3740($b, be);",
+            "$v = loop { break $w; }",
+            "$p = pattern ( [61] | [62] ) $;",
+            "match { try $s = [01] {} }",
+        ] {
+            let cmds = compile_to_string_unresolved(script);
+            assert!(!cmds.is_empty(), "{}", script);
+        }
+    }
+
+    #[test]
+    fn test_expect_continue() {
+        // Each "busy" line continues the match, until "ok"
+        let script =
+            "match { try \"busy\" [0a] { send [01]; expect continue; } \
+            try \"ok\" [0a] { send [02]; } }";
+        let r = run(script, vec![Some(b"busy\nbusy\nok\n")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![1, 1, 2]);
+        // In otherwise, as expect(1)'s timeout {exp_continue} does
+        let script = "match { try \"ok\" { send [02]; } \
+            otherwise { send [0d]; expect continue; } }";
+        let r = run(script, vec![None, None, Some(b"ok")]);
+        assert_eq!(r.output, vec![0x0d, 0x0d, 2]);
+        assert!(compile("expect continue;").is_err());
+        // expect(1)'s spelling isn't expectb's, and it isn't a value
+        assert!(compile("match { try [01] { exp_continue; } }").is_err());
+        assert!(
+            compile("match { try [01] { $x = expect continue; } }").is_err()
+        );
+        assert!(compile("loop { expect continue; }").is_err());
+        assert!(
+            compile("match { try [01] { loop { expect continue; } } }").is_ok()
+        );
+        // Keeping the timer is a setting, not part of expect continue
+        assert!(compile(
+            "match { try [01] { expect continue continue_timer; } }"
+        )
+        .is_err());
+        let script = "$c = config continue_timer; if $c != 0 { send [ff]; } \
+            config continue_timer = 1; $c = config continue_timer; \
+            if $c == 1 { send [01]; } \
+            match { try \"ok\" { send [02]; } \
+            otherwise { send [0d]; expect continue; } }";
+        let r = run(script, vec![None, Some(b"ok")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![1, 0x0d, 2]);
+    }
+
+    #[test]
+    fn test_expect_before_and_after() {
+        // expect_before's try wins over the expect's own, and its eof
+        // handler runs for an expect that sees the end of the input
+        let script = "expect_before { try \"BUSY\" { send [bb]; } \
+            eof { send [ee]; } } expect \"BUSY\"; expect \"x\";";
+        let r = run(script, vec![Some(b"BUSY")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xbb, 0xee]);
+        // expect_after's try is used only when nothing else matches
+        let script = "expect_after { try \"ERR\" { send [ee]; } } \
+            expect \"OK\"; expect \"ERR\"; send [01];";
+        let r = run(script, vec![Some(b"OKERR")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![1]);
+        let r = run(script, vec![Some(b"ERR")]);
+        assert_eq!(r.output, vec![0xee]);
+        // Order on a timeout: expect_before's, then otherwise, then
+        // expect_after's, as expect(1) has it
+        let both = "expect_before { timeout { send [01]; } } \
+            expect_after { timeout { send [03]; } }";
+        let r = run(
+            &format!(
+                "{} match {{ try \"x\" {{}} otherwise {{ send [02]; }} }}",
+                both
+            ),
+            vec![None],
+        );
+        assert_eq!(r.output, vec![1]);
+        let r = run(
+            "expect_after { timeout { send [03]; } } \
+             match { try \"x\" {} otherwise { send [02]; } }",
+            vec![None],
+        );
+        assert_eq!(r.output, vec![2]);
+        let r = run(
+            "expect_after { timeout { send [03]; } } expect \"x\";",
+            vec![None],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![3]);
+        // An empty block clears it, so the expect fails again
+        let r = run(
+            "expect_after { timeout { send [03]; } } expect_after {} expect \"x\";",
+            vec![None],
+        );
+        assert!(r.result.is_err());
+        // An assigned command ignores them
+        let r = run(
+            "expect_before { timeout { send [01]; } } $x = expect \"a\"; \
+             if $x == timeout { send [02]; }",
+            vec![None],
+        );
+        assert_eq!(r.output, vec![2]);
+        assert!(compile("expect_before { timeout {} timeout {} }").is_err());
+        // received() with no argument gives what the last command took in
+        let r = run(
+            "expect_after { eof { $got = call received(); send [ee] $got; } } \
+             expect \"abc\";",
+            vec![Some(b"ab")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"\xeeab");
+    }
+
+    #[test]
+    fn test_if_not_equal() {
+        // != is true when the values differ, and else if follows it
+        let script = "$a = \"x\"; \
+            if $a != \"y\" { send [01]; } else { send [ff]; } \
+            if $a != \"x\" { send [ff]; } else if $a == \"x\" { send [02]; } \
+            if [00] != [00] { send [ff]; } else { send [03]; }";
+        let r = run(script, vec![]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn test_vars() {
+        // --var gives the script variables, which it may override
+        let app = super::parse_cmdline(&[
+            "expectb",
+            "--var",
+            "host=h1",
+            "--var",
+            "$n=a=b",
+            "--overrides",
+            "warn",
+            "-c",
+            "",
+            "stdio",
+        ]);
+        let variables = super::parse_vars(app.values_of("VAR")).unwrap();
+        assert_eq!(
+            variables,
+            vec![
+                ("host", Value::Bytes(b"h1".to_vec())),
+                ("$n", Value::Bytes(b"a=b".to_vec())),
+            ]
+        );
+        let options = CompileOptions {
+            overrides: super::parse_overrides(app.value_of("OVERRIDES"))
+                .unwrap(),
+            ..CompileOptions::default()
+        };
+        let compiled = super::compile_script(
+            "send $host $n; $host = \"h2\";",
+            &options,
+            &variables,
+        )
+        .unwrap();
+        assert_eq!(
+            compiled.warnings,
+            vec![
+                "line 1: warning: $host overrides the variable given to \
+                  the script"
+            ]
+        );
+        let r = run_cmds(compiled.cmds, vec![]);
+        assert_eq!(r.output, b"h1a=b");
+
+        assert!(super::parse_vars(
+            super::parse_cmdline(&["expectb", "--var", "x", "-c", "", "s"])
+                .values_of("VAR")
+        )
+        .is_err());
+        assert!(super::parse_overrides(Some("maybe")).is_err());
+        let bad = [("1x", Value::NoneValue)];
+        assert!(super::compile_script("", &options, &bad).is_err());
+
+        // The script's arguments aren't built in: argv is a word
+        assert!(compile("send argv(0);").is_err());
+        assert!(compile("if argc == 0 { }").is_err());
+        let r = run("$argv = \"own\"; send $argv;", vec![]);
+        assert_eq!(r.output, b"own");
+    }
+
+    #[test]
+    fn test_exit_ends_the_run() {
+        // exit ends the run with its status, and runs nothing after it
+        let r = run("send [aa]; exit failure; send [bb];", vec![]);
+        assert_eq!(r.result.unwrap(), Ending::Exited(ExitStatus::Failure));
+        assert_eq!(r.output, vec![0xaa]);
+        let r = run("exit success;", vec![]);
+        assert!(r.result.unwrap().success());
+        let r = run("send [aa];", vec![]);
+        assert_eq!(r.result.unwrap(), Ending::Completed);
+    }
+
+    #[test]
+    fn test_config_max_retries() {
+        // Four reads are more than the three run() allows, until config
+        // lifts the limit
+        let chunks =
+            || vec![Some(&b"a"[..]), Some(b"b"), Some(b"c"), Some(b"d")];
+        let r = run("expect \"abcd\";", chunks());
+        assert!(r.result.is_err(), "{:?}", r.result);
+        let r = run(
+            "config max_retries = none; expect \"abcd\"; send [aa];",
+            chunks(),
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+        let r = run("config max_retries = 2; expect \"abc\";", chunks());
+        assert!(r.result.is_err(), "{:?}", r.result);
+    }
+
+    #[test]
+    fn test_config_parse() {
+        assert_eq!(
+            compile_to_string(
+                "config timeout = 2.5; config timeout = none;\n\
+                 config max_retries = 7; config log_user = 0;\n\
+                 expect \"$ \" $;"
+            ),
+            "config timeout = 2.5; config timeout = none; \
+             config max_retries = 7; config log_user = 0; \
+             expect [24 20] $;"
+        );
+        for bad in [
+            "config timeout = 0;",
+            "config timeout = -1;",
+            "config max_retries = 1.5;",
+            "config log_user = 2;",
+            "config log_user = none;",
+            "config bogus = 1;",
+            "config timeout 1;",
+            "send $x;",
+        ] {
+            assert!(compile(bad).is_err(), "{} compiled", bad);
         }
     }
 
@@ -1688,12 +2662,53 @@ mod tests {
     }
 
     #[test]
-    fn test_execute_match_longest() {
+    fn test_execute_match_first_try_wins() {
+        // [01] has matched by the end of the first read, so it wins, as
+        // in expect(1), and 02 is left for the next command
         let script = "match { try [01] { send [aa]; } \
-            try [01 02] { send [bb]; } }";
+            try [01 02] { send [bb]; } } expect [02];";
         let r = run(script, vec![Some(&[1]), Some(&[2])]);
         assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+        assert_eq!(r.reads, 2);
+
+        // In one read, both match, and the first listed wins, however
+        // long the other's match
+        let r = run(script, vec![Some(&[1, 2])]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+        let script = "match { try [01 02] { send [bb]; } \
+            try [01] { send [aa]; } }";
+        let r = run(script, vec![Some(&[1, 2])]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, vec![0xbb]);
+    }
+
+    #[test]
+    fn test_execute_match_prompt_without_timeout() {
+        // The first try matches the prompt at the end of the read, while
+        // the second is still looking; the match decides at once rather
+        // than waiting for the timeout, which run() would report as a
+        // third read
+        let script = "match { try .*? \"Password:\" { send [aa]; } \
+            try .*? \"incorrect\" { send [bb]; } }";
+        let r = run(script, vec![Some(b"Password: ")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+        assert_eq!(r.reads, 1);
+    }
+
+    #[test]
+    fn test_execute_greedy_takes_the_read() {
+        // A greedy repetition stops at the end of the read, as a greedy
+        // regular expression takes all of expect(1)'s buffer
+        let r = run(
+            "expect .* [0d 0a]; send [aa];",
+            vec![Some(b"a\r\nb\r\n"), Some(b"c\r\n")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![0xaa]);
+        assert_eq!(r.reads, 1);
     }
 
     #[test]
@@ -1850,10 +2865,11 @@ mod tests {
     }
 
     #[test]
-    fn test_execute_match_discards_examined() {
-        // [01] wins, but 01 02 are both consumed; 05 is left
+    fn test_execute_match_leaves_the_rest() {
+        // [01] wins, and only it is consumed: 02 05 are left, though the
+        // other try looked at 02, as expect(1) leaves what follows a match
         let script = "match { try [01] { send [aa]; } \
-            try [01 02 03] { send [bb]; } } expect [05];";
+            try [01 02 03] { send [bb]; } } expect [02 05];";
         let r = run(script, vec![Some(&[1, 2, 5])]);
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, vec![0xaa]);
@@ -1862,10 +2878,14 @@ mod tests {
     #[test]
     fn test_parse_max_match_memory() {
         use super::parse_max_match_memory;
-        assert_eq!(parse_max_match_memory(None).unwrap(), 65536);
-        assert_eq!(parse_max_match_memory(Some("100")).unwrap(), 100);
-        assert_eq!(parse_max_match_memory(Some("345K")).unwrap(), 345 * 1024);
-        assert_eq!(parse_max_match_memory(Some("2m")).unwrap(), 2 << 20);
+        assert_eq!(parse_max_match_memory(None).unwrap(), Some(65536));
+        assert_eq!(parse_max_match_memory(Some("100")).unwrap(), Some(100));
+        assert_eq!(
+            parse_max_match_memory(Some("345K")).unwrap(),
+            Some(345 * 1024)
+        );
+        assert_eq!(parse_max_match_memory(Some("2m")).unwrap(), Some(2 << 20));
+        assert_eq!(parse_max_match_memory(Some("report")).unwrap(), None);
         for bad in ["", "K", "1.5M", "-1", "99999999999999999999"] {
             assert!(
                 matches!(
@@ -1896,7 +2916,7 @@ mod tests {
         // Too much: the error gives the whole script's needs, though the
         // first command alone is over the limit
         let script = "expect .{10000};\nexpect .{20000};";
-        match super::compile_with_limit(script, 64 * 1024) {
+        match super::compile_with_limit(script, Some(64 * 1024)) {
             Err(ExpectbAppError::MatchMemory(msg)) => {
                 // 30002 * 12 + 20001 * 24 + 4 + 16 + 256
                 assert_eq!(
@@ -1910,7 +2930,8 @@ mod tests {
             Ok(_) => panic!("expected an error"),
         }
         // Raising the limit to exactly that is enough
-        let (_, budget) = super::compile_with_limit(script, 840324).unwrap();
+        let (_, budget) =
+            super::compile_with_limit(script, Some(840324)).unwrap();
         assert_eq!(budget.bytes(), 840324);
     }
 
@@ -1919,7 +2940,7 @@ mod tests {
         // Would be about 4G instructions if compiled
         let script = "expect .{4000000000};";
         assert!(matches!(
-            super::compile_with_limit(script, 64 * 1024),
+            super::compile_with_limit(script, Some(64 * 1024)),
             Err(ExpectbAppError::MatchMemory(_))
         ));
     }
@@ -1930,7 +2951,7 @@ mod tests {
         let mask_sock =
             include_str!("../../examples/mask-sock/mask-sock.expectb");
         let (_, budget) =
-            super::compile_with_limit(mask_sock, 64 * 1024).unwrap();
+            super::compile_with_limit(mask_sock, Some(64 * 1024)).unwrap();
         assert_eq!(budget.bytes(), 592);
 
         let mut smtp = String::new();
@@ -1944,7 +2965,8 @@ mod tests {
                  try \"5\" [30-39]{2} .*? [0d 0a] { break; } }\n",
             );
         }
-        let (_, budget) = super::compile_with_limit(&smtp, 64 * 1024).unwrap();
+        let (_, budget) =
+            super::compile_with_limit(&smtp, Some(64 * 1024)).unwrap();
         assert_eq!(budget.bytes(), 4976);
 
         let mut frames = String::from("match {\n");
@@ -1959,21 +2981,76 @@ mod tests {
             frames.push_str("expect [1a cf fc 1d] [00] .{1019};\n");
         }
         assert!(matches!(
-            super::compile_with_limit(&frames, 64 * 1024),
+            super::compile_with_limit(&frames, Some(64 * 1024)),
             Err(ExpectbAppError::MatchMemory(_))
         ));
-        let (_, budget) = super::compile_with_limit(&frames, 1 << 20).unwrap();
+        let (_, budget) =
+            super::compile_with_limit(&frames, Some(1 << 20)).unwrap();
         assert_eq!(budget.bytes(), 418588);
     }
 
     #[test]
-    fn test_cut_short_warning() {
-        let script = "expect .* [0d 0a];\nexpect .*? [0d 0a];\n\
-            expect [30-39]*;\nexpect ( [00-7f] | [80-ff] ){2,};";
-        let (_, budget) = super::compile_with_limit(script, 64 * 1024).unwrap();
-        let warnings = budget.warnings();
-        assert_eq!(warnings.len(), 2, "{:?}", warnings);
-        assert!(warnings[0].starts_with("line 1: the pattern .* [0d 0a] "));
-        assert!(warnings[1].starts_with("line 4: "));
+    fn test_match_memory_report() {
+        // "report" has no limit, so a script over the default compiles,
+        // and the report says how much it uses
+        let mut frames = String::new();
+        for _ in 0..10 {
+            frames.push_str("expect [1a cf fc 1d] [00] .{1019};\n");
+        }
+        assert!(matches!(
+            super::compile_with_limit(&frames, Some(64 * 1024)),
+            Err(ExpectbAppError::MatchMemory(_))
+        ));
+        let (_, budget) = super::compile_with_limit(&frames, None).unwrap();
+        assert!(budget.bytes() > 64 * 1024);
+        let report = budget.usage_message();
+        assert!(
+            report.starts_with(&format!(
+                "matching uses {} bytes, with no --max-match-memory limit; ",
+                budget.bytes()
+            )),
+            "{}",
+            report
+        );
+    }
+
+    #[test]
+    fn test_print_reserved_characters() {
+        for c in ["{", "}", "%"] {
+            for cmd in ["print", "println", "eprint", "eprintln"] {
+                let script = format!("{} \"ok\" \"a{}b\";", cmd, c);
+                let msg = parse_error(&script);
+                assert!(
+                    msg.contains(&format!(
+                        "Line 1: column {}: A lone '{}' is reserved in \
+                         print strings",
+                        cmd.len() + 8,
+                        c
+                    )),
+                    "{}",
+                    msg
+                );
+            }
+        }
+        // An odd number of braces leaves one alone
+        assert!(parse_error("print \"{{{\";").contains("A lone '{'"));
+        // They are still fine in data, where {{ is two bytes and \% is
+        // not an escape
+        assert_eq!(
+            compile_to_string("send \"{%}\"; expect \"{{}}\";"),
+            "send [7b 25 7d]; expect [7b 7b 7d 7d];"
+        );
+        assert!(parse_error("send \"\\%\";").contains("Invalid escape"));
+    }
+
+    #[test]
+    fn test_print_escapes() {
+        // {{, }} and \% print the characters, and display as written
+        let script = "println \"{{x}} 50\\% {{{{\";";
+        assert_eq!(compile_to_string(script), script);
+        assert_eq!(
+            compile_to_string("print \"{{\" \"}}\";"),
+            "print \"{{}}\";"
+        );
     }
 }

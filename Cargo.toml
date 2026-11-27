@@ -4,17 +4,16 @@ version = "0.1.0"
 edition = "2021"
 authors = ["David VomLehn"]
 license = "MIT OR Apache-2.0"
+# run-on-pty is built beside it, for tests and examples
+default-run = "expectb-all"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
-[build-dependencies]
-lalrpop = "0.19.7"
 
 [dependencies]
 clap = "3.2.8"
 dns-lookup = "1.0.7"
 fallible_collections = "0.4.4"
-lalrpop-util = { version = "0.19.7", features = ["lexer"] }
 lazy_static = "1.4.0"
 libc = "0.2.111"
 libexpectb = { path = "../libexpectb" }

@@ -1,31 +1,57 @@
 .\" This is the man page for the expectb command
 .\" This document uses mdoc macros for formatting
-.Dd November 25, 2026
+.Dd November 27, 2026
 .Dt EXPECTB 1
 .Os Linux
 .Sh NAME
 .Nm expectb
-.Nd low-level send/expect utility for I/O testing
+.Nd script byte-level conversations over sockets, serial lines and other I/O
 .Sh SYNOPSIS
 .Nm
 .Op Fl dhnv
+.Op Fl Fl expect-tty-max Ns = Ns Ar size
+.Op Fl Fl interact
 .Op Fl m Ar max-buffer
 .Op Fl Fl max-match-memory Ns = Ns Ar size
+.Op Fl Fl mem-alloc Ns = Ns Ar when
+.Op Fl Fl overrides Ns = Ns Ar what
 .Op Fl r Ar max-retries
 .Op Fl t Ar timeout
+.Op Fl Fl var Ar name Ns = Ns Ar value ...
 .Op Fl c Ar commands ...
 .Op Oo Fl f Oc Ar cmdfile
 .Ar io-type Ns Op : Ns Ar attributes
 .Op Ar io-args ...
 .Sh DESCRIPTION
 .Nm
-runs a script of commands that send bytes to an I/O object, such as a
-network socket, and check the bytes that come back.
-It is meant for testing software that speaks a byte-oriented protocol:
-the script plays the other end of the conversation and
+runs scripts that hold a conversation over an I/O object, such as a
+network socket, a serial line, a FIFO or a file.
+It follows
+.Xr expect 1 :
+a script sends bytes, expects a reply that matches a pattern, and acts
+on what came back.
+Unlike
+.Xr expect 1 ,
+it works in bytes rather than terminal text, and the memory a script
+needs for its input and matching is worked out when the script is
+parsed and allocated before it runs, so it doesn't grow while the
+script runs.
+.Pp
+It has two uses:
+.Bl -bullet
+.It
+As a test tool, a script plays the other end of a protocol, and
 .Nm
 exits with a failure status as soon as the software under test says
-something unexpected.
+something unexpected, which suits it to continuous integration.
+.It
+As a communications tool, the same scripts carry out canned exchanges,
+such as logging in, configuring a device or polling for a status.
+Through
+.Xr libexpectb 3 ,
+a Rust, C, C++ or Python program can run them as part of its own work,
+giving the scripts functions of its own to call.
+.El
 .Pp
 As with
 .Xr expect 1 ,
@@ -51,6 +77,22 @@ means standard input; use
 .Dq ./-
 for a file named
 .Dq - .
+.Pp
+A script is given what it needs to know, such as a host to log in to, as
+variables, with
+.Fl Fl var ,
+rather than as arguments: where an
+.Xr expect 1
+script reads
+.Li [lindex $argv 0] ,
+an
+.Nm
+script uses a name, such as
+.Va $host ,
+that it is started with.
+A program running scripts through
+.Xr libexpectb 3
+gives them variables the same way.
 .Pp
 The whole script is read and parsed before anything is executed, so a
 script with a syntax error does nothing.
@@ -86,6 +128,44 @@ or from standard input if it is
 .Dq - .
 .It Fl h , Fl Fl help
 Print a help message and exit.
+.It Fl Fl expect-tty-max Ns = Ns Ar size
+The longest line
+.Ic expect_tty
+and
+.Ic expect_tty_secret
+take from
+.Pa /dev/tty ,
+in bytes, which may end in
+.Ql K
+or
+.Ql M ,
+or
+.Cm none ,
+the default, for no limit.
+A statement with
+.Ic unbounded
+in front has no limit either way.
+.It Fl Fl interact
+Once the script has run to its end successfully, connect the terminal
+to the I/O object, as
+.Xr expect 1 Ns 's
+.Ic interact
+does: what the user types is sent to the I/O object, and what it sends
+is written to standard output, starting with any input the script read
+but didn't consume.
+If standard input is a terminal, it is put into raw mode for the
+session, so each key is sent as it is typed and keys such as Ctrl-C go
+to the other end, and it is put back as it was when the session ends.
+For a
+.Cm pipe ,
+whose program has no terminal of its own, Enter is sent as a newline,
+as a pseudo-terminal would turn it into one.
+The session ends when the I/O object reaches the end of its input; if
+standard input ends first, what the I/O object sends is still shown
+until it does.
+A script that ends with
+.Ic exit
+or fails doesn't start a session.
 .It Fl m Ar max-buffer , Fl Fl max-buffer Ns = Ns Ar max-buffer
 The size of a read in bytes, which is also the size of the input buffer.
 The default depends on the I/O object: 4096 for a stream socket, and
@@ -104,15 +184,113 @@ may end in
 .Ql K
 (times 1024) or
 .Ql M
-(times 1048576).
+(times 1048576),
+or be
+.Ql report ,
+for no limit:
+.Nm
+then reports how much memory matching uses once the script is
+parsed, as
+.Fl v
+does.
 The default is 64K.
 See
 .Sx Memory
 under
 .Sx MATCHING .
+.It Fl Fl mem-alloc Ns = Ns Ar when
+When memory may be allocated:
+.Cm any ,
+the default, at any time; or
+.Cm parsing-only ,
+only until the script starts running, so that it runs without pausing
+for the allocator.
+Under
+.Cm parsing-only ,
+everything a run needs is allocated before its first command; if the
+I/O object or any command can't run without allocating, the script
+doesn't run, and
+.Nm
+names the I/O object and each such command, with its line.
+The run is then checked: a command that allocates anyway, through a
+bug, stops the script with an error naming it and its line.
+What the
+.Fl v
+and
+.Fl d
+traces allocate isn't counted.
+With
+.Fl n ,
+the commands are checked without running them.
+.Pp
+These run without allocating: the
+.Cm file ,
+.Cm fifo ,
+.Cm pipe ,
+.Cm fd ,
+.Cm stdio ,
+.Cm tty
+and
+.Cm socket
+I/O objects;
+.Ic send
+of bytes written in the script, or of a single name;
+.Ic print ,
+.Ic println ,
+.Ic eprint
+and
+.Ic eprintln
+of text written in the script;
+.Ic expect
+and
+.Ic match
+with patterns that use no names, no capture, no
+.Ic peek ,
+and, for
+.Ic match ,
+no clause calling
+.Fn received ;
+.Ic if
+comparing single pieces;
+.Ic loop
+with no value;
+.Ic break
+with no value;
+.Ic config
+of any setting but
+.Cm log_file ;
+.Ic sleep ,
+.Ic exit ,
+.Ic expect continue ,
+.Ic control io ,
+.Ic crc
+and
+.Ic memory .
+Assignments,
+.Ic call ,
+.Ic send_tty ,
+.Ic expect_before
+and
+.Ic expect_after
+allocate.
 .It Fl n , Fl Fl no-execute
 Parse the script and report any errors, but don't execute it or create
 the I/O object.
+.It Fl Fl overrides Ns = Ns Ar what
+What binding a name in a block inside one where it is already bound
+does, such as setting, inside an
+.Ic if ,
+a name set before it, or setting a name given with
+.Fl Fl var .
+The new binding overrides the old one until the block ends.
+.Ar what
+is
+.Cm allow ,
+the default, to allow it without a word;
+.Cm warn ,
+to allow it with a warning on standard error; or
+.Cm error ,
+to make it an error, so the script doesn't run.
 .It Fl r Ar max-retries , Fl Fl max-retries Ns = Ns Ar max-retries
 Maximum number of reads a single
 .Ic expect
@@ -121,7 +299,10 @@ or
 command may issue while waiting for input, or
 .Dq none
 for no limit.
-The default is 3.
+The default is
+.Cm none ,
+as in
+.Xr expect 1 .
 .It Fl t Ar timeout , Fl Fl timeout Ns = Ns Ar timeout
 Maximum number of seconds a single
 .Ic expect
@@ -132,24 +313,104 @@ command waits for input, as a positive number such as
 or
 .Dq none
 to wait forever.
-The default is 1.0.
+The default is 10, as in
+.Xr expect 1 .
 .It Fl v , Fl Fl verbose
 Print on standard error how much memory matching uses, once the script
-is parsed, and each command as it is executed.
+is parsed, each command as it is executed, and, once the script has
+run, whether it succeeded or not, the memory allocated before it ran and
+while it ran, as
+.Ic memory
+gives it.
 This is the command trace that
 .Fl d
 prints, without the other debugging information.
+.It Fl Fl var Ar name Ns = Ns Ar value
+Start the script with the variable
+.Va $ Ns Ar name
+set to the bytes of
+.Ar value ,
+as if the script began by setting it, as
+.Li $ Ns Ar name Li = Qq Ar value ;
+does, but in a block around the script's own, so the script may set it
+again, overriding it; see
+.Fl Fl overrides .
+.Ar name
+may be given with or without its
+.Ql $ .
+This may be given more than once.
 .El
 .Sh I/O OBJECTS
-The only
+The I/O object is given by
+.Ar io-type ,
+its
+.Ar attributes
+and the
+.Ar io-args
+that follow.
+Each
 .Ar io-type
-currently supported is
-.Cm socket :
-.Bd -literal -offset indent
-socket[:family[,type[,protocol[,flags]]]] host:port [localhost:localport]
-.Ed
+writes its attributes in the form usual for it: a socket's are separated
+by commas, as in
+.Ql socket:inet,stream,tcp ,
+and a tty's by colons, as in
+.Ql tty:115200:8:n:1 .
 .Pp
-The attributes are:
+An I/O object is either
+.Em stream-oriented ,
+carrying bytes with no boundaries, so that one message may arrive in
+several reads and several in one, or
+.Em datagram-oriented ,
+where each read gives one whole message.
+Matching works the same way for both; see
+.Sx MATCHING .
+.Ss Network I/O: stream-oriented
+.Bd -literal -offset indent
+socket[:family[,type[,protocol[,flags]]]] host:port
+.Ed
+.Bl -column "socket:inet6,stream,tcp" "unix, ..." -offset indent
+.It Sy io-type Ta Sy family Ta Sy Connects to
+.It Li socket:inet,stream,tcp Ta Cm inet Ta a TCP port over IPv4
+.It Li socket:inet6,stream,tcp Ta Cm inet6 Ta a TCP port over IPv6
+.It Li socket:unix,stream Ta Cm unix Ta a Unix-domain stream socket, given by its path
+.El
+.Pp
+.Ar type
+is
+.Cm stream ,
+the default.
+.Nm
+connects to
+.Ar host : Ns Ar port .
+With the
+.Cm passive
+flag, it instead listens on
+.Ar host : Ns Ar port
+and accepts one connection.
+.Ss Network I/O: datagram-oriented
+.Bd -literal -offset indent
+socket:family,type[,protocol] host:port [localhost:localport]
+.Ed
+.Bl -column "socket:inet,seqpacket,sctp" "seqpacket" -offset indent
+.It Sy io-type Ta Sy type Ta Sy Exchanges
+.It Li socket:inet,dgram,udp Ta Cm dgram Ta UDP datagrams over IPv4, or with Cm inet6 , No over IPv6
+.It Li socket:unix,dgram Ta Cm dgram Ta Unix-domain datagrams
+.It Li socket:inet,seqpacket,sctp Ta Cm seqpacket Ta SCTP messages
+.It Li socket:inet,raw, Ns Ar protocol Ta Cm raw Ta IP packets of a protocol, such as Cm icmp ; No usually needs privileges
+.It Li socket: Ns Ar family Ns ,rdm Ta Cm rdm Ta reliably delivered messages, where the family has them
+.El
+.Pp
+.Nm
+connects the socket to
+.Ar host : Ns Ar port ,
+so data is sent to that address and only data from it is received.
+The local end is bound to
+.Ar localhost : Ns Ar localport
+if given, or otherwise to an unused port on
+.Dq localhost .
+Each read gives one datagram, up to the read size; see
+.Fl m .
+.Ss Socket attributes
 .Bl -tag -width protocol
 .It Ar family
 The address family, such as
@@ -174,9 +435,10 @@ or
 A protocol name from
 .Pa /etc/protocols ,
 such as
-.Cm tcp
+.Cm tcp ,
+.Cm udp
 or
-.Cm udp .
+.Cm sctp .
 If omitted, the default protocol for the type is used.
 .It Ar flags
 .Cm passive
@@ -185,28 +447,163 @@ Only meaningful for
 .Cm stream
 sockets.
 .El
-.Pp
-For
-.Cm stream
-sockets,
+.Ss Local I/O: stream-oriented
+These are file descriptors on this machine.
+All of them are stream-oriented.
+.Bl -column "pipe[:stderr]" "program [arg ...]" -offset indent
+.It Sy io-type Ta Sy io-args Ta Sy Talks to
+.It Li tty[:line] Ta Ar device Ta a serial line, such as Pa /dev/ttyUSB0
+.It Li pipe[:stderr] Ta Li program [arg ...] Ta a program it runs, through pipes
+.It Li fd Ta Ar fd Oo Ar out-fd Oc Ta file descriptors it inherited, such as a pseudo-terminal
+.It Li fifo[:create] Ta Ar in out Ta a program, through two FIFOs
+.It Li file Ta Li in [out] Ta regular files
+.It Li stdio Ta Ta expectb's own standard input and output
+.El
+.Bl -tag -width stdio
+.It Cm tty
+The device is put into raw mode, so bytes pass unchanged, and modem
+control lines are ignored.
+.Ar line
+is
+.Ql speed[:data:parity:stop][:flow] ,
+in the usual order, as in
+.Ql 115200:8:n:1 ;
+.Ar data ,
+.Ar parity
+and
+.Ar stop
+may also be written together, as in
+.Ql 115200:8n1 .
+.Ar speed
+is a standard speed from 50 to 4000000 bits per second;
+.Ar data
+is 5 to 8 bits;
+.Ar parity
+is
+.Cm n
+(none),
+.Cm e
+(even),
+.Cm o
+(odd),
+.Cm m
+(mark) or
+.Cm s
+(space);
+.Ar stop
+is 1 or 2, or 1.5 with 5 data bits; and
+.Ar flow
+is
+.Cm none ,
+.Cm rtscts
+or
+.Cm xonxoff .
+Settings that aren't given are left as they are.
+.It Cm pipe
 .Nm
-connects to
-.Ar host : Ns Ar port .
-With the
-.Cm passive
-flag, it instead listens on
-.Ar host : Ns Ar port
-and accepts one connection.
-.Pp
-The other socket types are handled as datagram sockets.
+runs
+.Ar program
+with its arguments, writing to its standard input and reading its
+standard output through pipes.
+The program has no terminal, so nothing is echoed and a return is just a
+byte, not the end of a line.
+The program is run directly, not by a shell; to use a shell, run one,
+as in
+.Ql pipe sh -c "..." .
+With
+.Cm stderr ,
+the program's standard error is read through the same pipe as its
+standard output, so that prompts a shell writes there are seen; without
+it, the program's standard error goes to
+.Nm Ns 's .
+The input ends when the program closes its standard output, usually by
+exiting.
+When the script ends, the program's standard input is closed, and a
+program that hasn't exited a second later is killed.
+Programs that only prompt on a terminal, such as
+.Xr passwd 1 ,
+don't prompt through a pipe; run them on a pseudo-terminal and use
+.Cm fd .
+.It Cm fd
 .Nm
-connects to
-.Ar host : Ns Ar port ,
-so data is sent to that address and only data from it is received.
-The local end of the socket is bound to
-.Ar localhost : Ns Ar localport
-if given, or otherwise to an unused port on
-.Dq localhost .
+reads and writes the file descriptor
+.Ar fd ,
+which it inherited from what ran it, or reads
+.Ar fd
+and writes
+.Ar out-fd ,
+as
+.Xr expect 1 Ns 's
+.Ic spawn Fl open
+uses a file that is already open.
+.Nm
+doesn't start programs on a pseudo-terminal itself, as
+.Xr expect 1 Ns 's
+.Ic spawn
+does: whatever runs
+.Nm
+starts the program on one, as the leader of a session of its own with
+the terminal as its controlling terminal, and gives
+.Nm
+the terminal's other side.
+The program then behaves as it would for a person at a terminal: it can
+turn echo off, a return sent to it ends a line, and what it is sent is
+echoed back unless it turns echo off.
+The input ends when the other end closes; for a pseudo-terminal, when
+its program exits.
+.Nm
+closes only its own copies of the descriptors.
+.Nm run-on-pty ,
+which
+.Ic cargo build
+builds beside
+.Nm
+in the source, does this:
+.Dl run-on-pty ./fake-login -- expectb --var host=h rlogin.expectb fd 3
+.It Cm fifo
+A FIFO carries data one way only, so there are two: input is read from
+.Ar in
+and output written to
+.Ar out .
+With
+.Cm create ,
+FIFOs that don't exist are made.
+Opening
+.Ar out
+waits until the other end has opened it to read.
+The input ends when the other end closes
+.Ar in .
+.It Cm file
+Input is read from
+.Ar in ,
+and ends at the end of the file, so a captured conversation can be
+replayed.
+Output is written to
+.Ar out ,
+which is created or truncated; without
+.Ar out ,
+output is thrown away.
+.It Cm stdio
+Input is read from standard input and output written to standard output,
+so that
+.Nm
+can be run in a pipeline, or by a program such as
+.Xr socat 1
+or
+.Xr inetd 8 .
+The script can't then be read from standard input, what is received
+isn't also copied to standard output, and
+.Fl Fl interact
+can't be used.
+.Ic print
+and
+.Ic println
+write to standard output too, so a script normally uses
+.Ic eprint
+and
+.Ic eprintln
+for its own messages.
+.El
 .Sh COMMAND FILES
 A command file is a sequence of commands.
 Simple commands end with a semicolon; commands that contain other
@@ -228,31 +625,72 @@ is a pattern, described under
 .Sx MATCHING .
 .\" BEGIN GENERATED SYNTAX: made from parser.lalrpop by "make grammar"; do not edit
 .Bd -literal
-program      ::= command*
-command      ::= "break" ";"
-               | ( "eprint" | "eprintln" | "print" | "println" ) string+ ";"
-               | "exit" ( "success" | "failure" ) ";"
-               | "expect" expect-expr ";"
-               | "loop" "{" command* "}"
-               | "match" "{" try-clause+ [ "otherwise" "{" command* "}" ] "}"
-               | "send" send-literal+ ";"
-               | "sleep" number ";"
-expect-expr  ::= quantified* [ ( "|" quantified* )+ ]
-quantified   ::= atom [ "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat ]
-atom         ::= "[" expect-byte* "]"
-               | string | "."
-               | "(" expect-expr ")"
-expect-byte  ::= hex [ ":" hex ]
-               | hex "-" hex
-try-clause   ::= "try" expect-expr "{" command* "}"
-send-literal ::= "[" hex* "]"
-               | string
-string       ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
-hex          ::= one or two hex digits
-number       ::= decimal number, such as 2, 0.5 or 1e-3
-repeat       ::= "{" n [ "," [ m ] ] "}", with no spaces
-lazy-repeat  ::= repeat "?", with no space
-comment      ::= "#" to end of line
+program          ::= command*
+command          ::= name "=" source
+                   | "break" [ value-piece+ ] ";"
+                   | ( call-expr | "memory" ) ";"
+                   | "config" config-name "=" ( number | "none" | string )+ ";"
+                   | "crc" word "{" crc-param* "}"
+                   | "exit" ( "success" | "failure" | number ) ";"
+                   | "expect" "continue" ";"
+                   | [ "unbounded" ] "expect" match-opt* expect-expr ";"
+                   | ( "expect_before" | "expect_after" ) "{" extra-clause* "}"
+                   | "if" cond block [ else-part ]
+                   | "loop" "{" command* "}"
+                   | [ "unbounded" ] "match" match-opt* "{" try-clause+ match-end* "}"
+                   | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" ) print-piece+ ";"
+                   | "send" value-piece+ ";"
+                   | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
+                   | "sleep" number ";"
+block            ::= "{" command* "}"
+extra-clause     ::= try-clause
+                   | ( "timeout" | "eof" ) block
+source           ::= value-piece+ ";"
+                   | [ "unbounded" ] "expect" match-opt* expect-expr ";"
+                   | [ "unbounded" ] "match" match-opt* "{" try-clause+ match-end* "}"
+                   | "loop" block
+                   | call-expr ";"
+                   | "env" string ";"
+                   | [ "unbounded" ] ( "expect_tty" | "expect_tty_secret" ) print-piece* ";"
+                   | "config" config-name ";"
+                   | "pattern" expect-expr ";"
+call-expr        ::= "call" word "(" call-args ")"
+call-arg         ::= value-piece+
+                   | word
+call-args        ::= [ call-arg ( "," call-arg )* ]
+else-part        ::= "else" block
+                   | "else" "if" cond block [ else-part ]
+cond             ::= value-piece+ ( "==" | "!=" ) value-piece+
+value-piece      ::= "[" hex* "]"
+                   | string | name | "timeout" | "eof" | "nomatch" | number | "none"
+crc-param        ::= word ( hex-number | number | "true" | "false" ) ";"
+match-opt        ::= "within" number
+                   | "peek"
+expect-expr      ::= quantified* [ ( "|" quantified* )+ ]
+quantified       ::= atom [ "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat ]
+atom             ::= "[" expect-byte* "]"
+                   | string | "." | "$" | name
+                   | "(" expect-expr ")"
+expect-byte      ::= hex [ ":" hex ]
+                   | hex "-" hex
+match-end        ::= ( "timeout" | "eof" ) block
+                   | "otherwise" "{" command* "}"
+try-clause       ::= "try" [ name "=" [ "unbounded" ] ] expect-expr "{" command* "}"
+print-piece      ::= string | name
+                   | "[" hex* "]"
+                   | "text" "(" value-piece+ ")"
+control-argument ::= number | word | string
+                   | "[" hex* "]"
+config-name      ::= word | "timeout"
+string           ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
+hex              ::= one or two hex digits
+number           ::= decimal number, such as 2, 0.5 or 1e-3
+repeat           ::= "{" n [ "," [ m ] ] "}", with no spaces
+lazy-repeat      ::= repeat "?", with no space
+hex-number       ::= "0x" followed by hex digits
+word             ::= letter or _ followed by letters, digits and _
+name             ::= "$" followed by a letter or _, then letters, digits and _
+comment          ::= "#" to end of line
 .Ed
 .\" END GENERATED SYNTAX
 .Ss Data
@@ -284,10 +722,74 @@ take a pattern, built from the same pieces; see
 .Sx MATCHING .
 .Ss Commands
 .Bl -tag -width Ds
-.It Ic send Ar data ;
-Send
-.Ar data .
-.It Ic expect Ar pattern ;
+.It Ic send Ar value ;
+Send the bytes of
+.Ar value :
+hex and text strings and names, joined, as in
+.Ql send [02] $body [03]; .
+A name whose value isn't bytes, such as one holding
+.Cm timeout ,
+is an error when the command runs.
+.Xr expect 1 Ns 's
+.Ic send Fl s
+and
+.Fl h ,
+which pace what is sent, have no counterpart yet; they are to come as
+.Ic send slow
+and
+.Ic send human ,
+taking a value of several elements once XTCE values give them.
+.It Ic control io Ar type Ns Oo | Ns Ar type ... Oc Ar action Oo Ar arg ... Oc ;
+Do something particular to a kind of I/O object, which the
+.Ic send
+and
+.Ic expect
+commands can't say, as
+.Xr expect 1 Ns 's
+.Ic send Fl break
+and
+.Ic stty
+do.
+.Ar type
+is an I/O type, written as on the command line, such as
+.Cm tty ;
+a statement that applies to several gives them all, separated by
+.Ql | ,
+as in
+.Li control io tty|fd break; .
+The arguments are numbers, words and strings.
+.Pp
+Each I/O type has its own actions, and when the script is parsed each
+statement's action and arguments are checked against every type it
+gives, so that a misspelt action, or one a type doesn't have, is a
+syntax error.
+Before any of the script's commands run, the I/O object is checked
+against each statement: it must be of one of the statement's types,
+and have the action, since some depend on what the object really is,
+not just its type.
+A script meant for a serial line thus does nothing on a socket.
+.Pp
+The actions are:
+.Bl -tag -width Ds
+.It Cm break
+for
+.Cm tty ,
+.Cm fd
+and
+.Cm stdio :
+send a break condition, as
+.Ic send Fl break
+does.
+An
+.Cm fd
+or
+.Cm stdio
+object has it only when its output is a terminal, such as a
+pseudo-terminal.
+.El
+.Pp
+The other I/O types have no actions yet.
+.It Oo Ic unbounded Oc Ic expect Oo Ic within Ar seconds Oc Oo Ic peek Oc Ar pattern ;
 Wait for input that matches
 .Ar pattern
 and consume it; see
@@ -297,37 +799,189 @@ short,
 .Nm
 prints an error showing the pattern and the last bytes looked at, up to
 256 of them, and exits with a failure status.
-.It Ic match No { Ic try Ar pattern No { Ar commands No } ... Oo Ic otherwise No { Ar commands No } Oc }
-Wait until every
+.Pp
+.Ic within Ar seconds ,
+a positive number, is the timeout for this command alone, in place of
+.Cm config timeout ,
+as
+.Xr expect 1 Ns 's
+.Fl timeout
+is.
+.Ic peek
+leaves what matched unconsumed, so the next command sees it again, as
+.Xr expect 1 Ns 's
+.Fl notransfer
+does; when nothing matches, the input is consumed as without it.
+Since the input is thrown away as it is matched,
+.Ic peek
+keeps what matched, as a capture does, so a pattern with no longest
+match, such as one starting
+.Ql .*? ,
+needs
+.Ic unbounded
+in front, as assigning it does.
+Each may be given once, in either order, and both apply to
+.Ic match
+too.
+.It Oo Ic unbounded Oc Ic match Oo Ic within Ar seconds Oc Oo Ic peek Oc No { Ic try Ar pattern No { Ar commands No } ... Oo Ic timeout No { Ar commands No } Oc Oo Ic eof No { Ar commands No } Oc Oo Ic otherwise No { Ar commands No } Oc }
+Wait for input that some
 .Ic try Ns 's
-pattern has matched or failed, or the command is cut short, then
-execute the commands of the
-.Ic try
-with the longest match.
-If two matches are the same length, the first wins.
+pattern matches, then execute the commands of the first
+.Ic try ,
+in the order written, whose pattern has matched, as
+.Xr expect 1
+does.
 If nothing matches, execute the
 .Ic otherwise
 commands, or continue with the next command if there is no
 .Ic otherwise .
+If the command was cut short by the timeout, or the reads running out,
+a
+.Ic timeout
+clause runs in place of
+.Ic otherwise ,
+and at the end of the input an
+.Ic eof
+clause does, as
+.Xr expect 1 Ns 's
+.Cm timeout
+and
+.Cm eof
+patterns do;
+.Ic otherwise
+is then
+.Xr expect 1 Ns 's
+.Cm default .
+These three come after the tries, each at most once, in any order.
+In them,
+.Li call received()
+gives what the match took in.
 .Sx MATCHING
 says which input is consumed.
+.It Ic expect continue ;
+In the commands of a
+.Ic try
+or
+.Ic otherwise ,
+or of a clause of
+.Ic expect_before
+or
+.Ic expect_after ,
+match again: the
+.Ic expect
+or
+.Ic match
+those commands belong to starts over on the input that is left, as
+.Xr expect 1 Ns 's
+.Ic exp_continue
+does, without a
+.Ic loop .
+.Cm continue
+takes the place of the pattern.
+The timeout starts again, unless
+.Li config continue_timer = 1;
+has been run, which keeps the time already used, as
+.Fl continue_timer
+does.
+Anywhere else it is a syntax error.
+.It Ic expect_before No { Oo Ic try Ar pattern No { Ar commands No } ... Oc Oo Ic timeout No { Ar commands No } Oc Oo Ic eof No { Ar commands No } Oc }
+Add the tries to every following
+.Ic expect
+and
+.Ic match ,
+before their own, as
+.Xr expect 1 Ns 's
+.Ic expect_before
+does, until another
+.Ic expect_before
+replaces them; an empty one removes them.
+A try that wins runs its commands, and the command it was added to counts
+as satisfied.
+The
+.Ic timeout
+and
+.Ic eof
+clauses run when nothing matched and the command was cut short by the
+timeout or the reads running out, or by the end of the input.
+As in
+.Xr expect 1 ,
+the order is
+.Ic expect_before Ns 's
+clause, then the command's own
+.Ic timeout
+or
+.Ic eof ,
+then its
+.Ic otherwise ,
+then
+.Ic expect_after Ns 's .
+A command whose value is assigned to a name uses neither.
+.It Ic expect_after No { ... }
+Like
+.Ic expect_before ,
+but its tries come after the command's own, as
+.Xr expect 1 Ns 's
+.Ic expect_after
+does, and its clauses after the command's
+.Ic otherwise .
 .It Ic loop No { Ar commands No }
 Execute
 .Ar commands
 repeatedly until a
 .Ic break .
-.It Ic break ;
-Leave the innermost
+.It Ic break Oo Ar value Oc ;
+With a
+.Ar value ,
+leave the innermost loop and give it that value, for
+.Li $x = loop { ... } ;
+every
+.Ic break
+of an assigned loop gives a value, and only those of an assigned loop do.
+Without one, leave the innermost
 .Ic loop ,
 including from inside a
 .Ic try
 or
 .Ic otherwise .
 Outside of a loop, end the script successfully.
-.It Ic exit success ; | Ic exit failure ;
+.It Ic exit success ; | Ic exit failure ; | Ic exit Ar n ;
 Exit immediately with a success or failure status.
+.Ic exit 0
+is success, and
+.Ic exit
+with any other whole number failure; the status
+.Nm
+exits with is the system's for success or failure, not
+.Ar n .
 .It Ic print Ar string ... ;
 Print the text strings on standard output, joined together.
+A lone
+.Ql { ,
+.Ql }
+or
+.Ql %
+is not allowed in them; they are reserved for a way of formatting output
+that may come later.
+To print them, write
+.Ql {{
+for
+.Ql { ,
+.Ql }}
+for
+.Ql }
+and
+.Ql \e%
+for
+.Ql % .
+.Ql \e%
+is temporary, and may be withdrawn when the formatting is decided.
+In
+.Ic send
+and
+.Ic expect
+strings these characters have no special meaning, and
+.Ql \e%
+is not an escape.
 .It Ic println Ar string ... ;
 Like
 .Ic print ,
@@ -340,6 +994,185 @@ but on standard error.
 Like
 .Ic println ,
 but on standard error.
+.It Ic config Ar setting No = Ar value ;
+Change one of
+.Nm Ns 's
+settings, from this command to the end of the run, or until another
+.Ic config
+changes it again.
+The settings are:
+.Bl -tag -width max_retries
+.It Cm timeout
+the most seconds a single
+.Ic expect
+or
+.Ic match
+waits for input, as a positive number or
+.Cm none ,
+which starts as
+.Fl t
+gives it;
+.It Cm max_retries
+the most reads a single
+.Ic expect
+or
+.Ic match
+may issue, as a whole number or
+.Cm none ,
+which starts as
+.Fl r
+gives it;
+.It Cm continue_timer
+1 for
+.Ic expect continue
+to keep the time the command it continues has already used, as
+.Xr expect 1 Ns 's
+.Ic exp_continue Fl continue_timer
+does, or 0, the default, to start the timeout again.
+.It Cm log_user
+1 to copy everything read from the I/O object to standard output as it
+arrives, so that the conversation can be seen, as
+.Xr expect 1 Ns 's
+.Ic log_user
+does, or 0 not to.
+It starts as 1;
+.Cm stdio
+starts it as 0;
+.It Cm nocase
+1 to match upper case letters in the input as if they were lower case,
+as
+.Xr expect 1 Ns 's
+.Fl nocase
+does, or 0; patterns are unaffected, so a pattern written in lower case
+matches either;
+.It Cm log_file
+a file name, to append the conversation to that file, as
+.Xr expect 1 Ns 's
+.Ic log_file
+does: what is read, and what
+.Ic print
+and
+.Ic println
+print; or
+.Cm none
+to stop.
+.El
+.Pp
+An unknown setting, or a value it can't take, is a syntax error.
+.Li $x = config Ar setting ;
+gives a setting's value, which is a number,
+.Cm none ,
+or, for
+.Cm log_file ,
+text.
+It can also give these, which can't be set:
+.Cm user ,
+the login name of the user running
+.Nm ;
+.Cm host ,
+the host the script talks to: for a socket, the host as given on the
+command line, and for any other I/O object, which runs on this machine,
+this machine's name;
+.Cm read_size ,
+.Cm max_match_memory ,
+.Cm expect_tty_max ,
+and, for a socket,
+.Cm peer_host ,
+.Cm peer_port ,
+.Cm local_host
+and
+.Cm local_port .
+.Cm peer_host
+is the host as given on the command line, or for a passive socket the
+address the connection came from.
+.It Ic send_tty Ar text ... ;
+Like
+.Ic print ,
+but on the terminal of the person running the script,
+.Pa /dev/tty ,
+whatever the I/O object is, as
+.Xr expect 1 Ns 's
+.Ic send_tty
+does, so that it reaches the user whatever standard output is; if there
+is no terminal, on standard error.
+.It Ic if Ar a No == Ar b No { Ar commands No } Oo Ic else if No ... Oc Oo Ic else No { Ar commands No } Oc
+Execute the commands of the first condition that holds, or those of
+.Ic else .
+A condition is
+.Ar a No == Ar b
+or
+.Ar a No != Ar b ,
+where each side is a value.
+Bytes are equal when they are the same bytes; a value of kind
+.Cm nomatch ,
+.Cm timeout
+or
+.Cm eof
+equals only the word for its kind; numbers compare as numbers.
+.It Ic call Ar function Ns ( Ar arg , ... ) ;
+Call a function, whose result isn't kept; with
+.Li $x = call ... ;
+it is.
+Arguments are values, or words such as
+.Cm be
+and
+.Cm le .
+The functions are
+.Fn received value ,
+which gives the bytes of a value of any kind, and
+.Fn received
+with no argument, which gives the bytes the last
+.Ic expect
+or
+.Ic match
+took in, as
+.Xr expect 1 Ns 's
+.Va $expect_out(buffer) ;
+.Fn timestamp
+and
+.Fn timestamp format ,
+which give the seconds since 1970, or the local time written by
+.Xr strftime 3 ,
+as
+.Xr expect 1 Ns 's
+.Ic timestamp
+does; and a CRC for every algorithm of the reveng catalogue, named
+after it, so that CRC-16/IBM-3740 is
+.Fn crc16_ibm_3740 value be ,
+whose second argument,
+.Cm be
+or
+.Cm le ,
+is the result's byte order.
+A program using libexpectb can add functions of its own.
+An unknown function, or the wrong arguments, is a syntax error.
+.It Ic crc Ar name No { Ar parameter value ; No ... }
+Declare a CRC that has no preset, for the rest of the block, by its
+parameters:
+.Cm width ,
+.Cm polynomial ,
+.Cm init ,
+.Cm reflect_data ,
+.Cm reflect_remainder
+and
+.Cm final_xor ,
+each given once; numbers may be written in hex, as
+.Ql 0x1021 .
+It is called as a preset is.
+.It Ic memory ;
+Print on standard error the memory allocated so far: before the script
+started running and since, how much is in use now, and the most ever in
+use, as in
+.Bd -literal -offset indent
+expectb: memory at line 12: 70412 bytes in 214 allocations before
+the run, none since; 69800 bytes in use, at most 71020
+.Ed
+.Pp
+It allocates nothing itself, so it can be used under
+.Fl Fl mem-alloc Ns = Ns Cm parsing-only ;
+in a
+.Ic loop ,
+it shows whether memory use grows from one time round to the next.
 .It Ic sleep Ar seconds ;
 Pause for
 .Ar seconds ,
@@ -349,6 +1182,121 @@ or include a fraction such as
 .Ql 0.5 .
 It must not be negative.
 .El
+.Ss Names and values
+A name is
+.Li $
+followed by a letter or
+.Ql _ ,
+then letters, digits and
+.Ql _ ,
+as in
+.Li $reply .
+.Li $ Ns Ar name No = Ar source ;
+binds it from there to the end of the block it is in; an inner block's
+binding hides an outer one until that block ends.
+Using a name where it isn't bound is a syntax error.
+A name's value comes from:
+.Bl -tag -width Ds
+.It Ar value
+hex and text strings and names, joined:
+.Li $x = [02] $body [03] ;
+.It Oo Ic unbounded Oc Ic expect Oo Ar options Oc Ar pattern ;
+the bytes the pattern matched;
+.It Oo Ic unbounded Oc Ic match Oo Ar options Oc No { ... }
+the bytes the winning
+.Ic try
+matched;
+.Ic otherwise
+runs only when nothing matched, and a timeout or the end of the input
+doesn't run it;
+.It Ic loop No { ... }
+the value its
+.Ic break
+gives;
+.It Ic call Ar function Ns ( ... ) ;
+the function's result;
+.It Ic env Ar string ;
+the environment variable of that name, read when the script is parsed,
+so that an unset one is a syntax error;
+.It Oo Ic unbounded Oc Ic expect_tty Oo Ar text ... Oc ;
+a line typed at the terminal of the person running the script,
+.Pa /dev/tty ,
+whatever the I/O object is, after printing the text there, if any, as
+a prompt, as
+.Xr expect 1 Ns 's
+.Ic expect_tty
+reads
+.Pa /dev/tty ;
+.It Oo Ic unbounded Oc Ic expect_tty_secret Oo Ar text ... Oc ;
+the same with echo turned off, as an
+.Xr expect 1
+script does with
+.Ic stty -echo
+and
+.Ic expect_tty ;
+.It Ic config Ar setting ;
+a setting's value;
+.It Ic pattern Ar pattern ;
+a pattern, which the name can then be used for in other patterns, as
+.Xr expect 1 Ns 's
+.Fl re Li $prompt
+uses a variable.
+.El
+.Pp
+A
+.Ic try
+can bind what it matched for its own commands, as
+.Li try $s = [10:f0] .{3} { ... } .
+.Pp
+An assigned
+.Ic expect
+or
+.Ic match
+gives the bytes matched when something matched; otherwise
+.Cm nomatch ,
+when every pattern failed,
+.Cm timeout ,
+when the time or the reads ran out, or
+.Cm eof ,
+when the input ended, each with the bytes that came, which
+.Fn received
+gives.
+Unlike a bare
+.Ic expect ,
+an assigned one doesn't fail when nothing matches.
+A pattern with no longest match, such as
+.Ql .*? [0d 0a] ,
+can only be captured with
+.Ic unbounded ,
+as in
+.Li $line = unbounded expect .*? [0d 0a]; ,
+since its value has no limit.
+.Pp
+In a pattern, a name matches the bytes it holds exactly, or the pattern
+it holds.
+In
+.Ic print
+and the other print commands, a name prints its value in hex, as
+.Ql [61 62] ,
+and
+.Fn text value
+prints a value's bytes as they are.
+.Pp
+.Ic expect_tty
+and
+.Ic expect_tty_secret
+read
+.Pa /dev/tty ,
+and fail if there is none.
+A line may be any length, unless
+.Fl Fl expect-tty-max
+limits it.
+.Ic unbounded
+in front, as in
+.Li $notes = unbounded expect_tty \(dqNotes: \(dq; ,
+lets that one statement take a line of any length, whatever
+.Fl Fl expect-tty-max
+says.
 .Sh MATCHING
 .Ic expect
 and each
@@ -391,6 +1339,25 @@ A text string, as in
 .Ic send .
 .It Ic \&.
 Any one byte.
+.It Ic $
+The end of the input that has arrived so far, as a regular expression's
+.Ql $
+is in
+.Xr expect 1 .
+It takes no byte.
+It matches when a read ends with nothing after it, and fails if another
+byte arrives in the same read, so
+.Ql .*? \(dq$ \(dq $
+matches a shell prompt that is the last thing received, and not a
+.Ql "$ "
+earlier in a banner.
+A
+.Ql $
+followed directly by a letter, a digit,
+.Ql _
+or
+.Ql {
+is not allowed, since it is reserved for names.
 .It Ic \&( Ar pattern Ic \&)
 A pattern in parentheses.
 .El
@@ -446,7 +1413,10 @@ There are no bracket expressions, since
 .Ql \&[
 starts a hex string; use a range, a mask or an alternation such as
 .Ql \&( [30-39] | [41-46] \&) .
-There are no anchors and no back-references.
+There is no
+.Ql ^ ,
+since every pattern starts at the first unconsumed byte, and there are
+no back-references.
 An empty alternative, as in
 .Ql \&( \(dqa\(dq | \&) ,
 is an error; write
@@ -477,39 +1447,46 @@ given
 matches just
 .Ql a .
 .Pp
-Input is matched a byte at a time as it arrives, and a pattern is
-decided once no way of matching it can go on: either it has matched,
-or it has failed.
+Input is matched a byte at a time as it arrives.
+A command decides at the end of each read, once every byte the read
+gave has been looked at: if a pattern has matched what has arrived by
+then, the first
+.Ic try ,
+in the order written, whose pattern has matched wins, as in
+.Xr expect 1 ,
+which tests its patterns in order against what it has read each time
+more arrives.
+A command also decides as soon as every pattern has matched or failed,
+without waiting for the end of the read.
 So
 .Ql .*? [0d 0a]
-is decided at the first CR LF.
-A greedy
-.Ql .*
-can always take one more byte, so a pattern containing it is only
-decided when the command is cut short, and it then matches as far as the
-last place it could;
-.Nm
-warns about such patterns when it parses the script.
+matches at the first CR LF, and a greedy
+.Ql .* [0d 0a]
+takes everything up to the last CR LF in the read where it first
+matches, as a greedy regular expression takes all of
+.Xr expect 1 Ns 's
+buffer.
 .Pp
-A
-.Ic match
-is decided when every
-.Ic try Ns 's
-pattern is decided, and the
+As in
+.Xr expect 1 ,
+which
 .Ic try
-with the longest match wins, the first if two are the same length.
+wins can depend on how the input was split into reads: if two lines
+arrive in one read, the first
+.Ic try
+listed that matches either wins; if they arrive in two, the one that
+matches the first line does.
 .Ss What is consumed
 When an
 .Ic expect
 or
 .Ic match
-is decided, it consumes every byte that some pattern was still matching
-when it looked at it, including bytes after the winning match that
-another
-.Ic try ,
-or a longer way of matching, went on to look at.
-The byte on which every pattern failed is not consumed, and is the first
-byte the next command sees.
+decides, it consumes the input up to the end of the winning match and
+no further, as
+.Xr expect 1
+does: what comes after it is left for the next command, even if another
+.Ic try
+looked at it.
 For example, given
 .Bd -literal -offset indent
 match {
@@ -519,18 +1496,19 @@ match {
 .Ed
 .Pp
 and the input
-.Ql 01 02 05 ,
-the first
+.Ql 01 02 05
+in one read, the first
 .Ic try
-wins, but both
+wins, only
 .Ql 01
-and
-.Ql 02
-are consumed, and
-.Ql 05
+is consumed, and
+.Ql 02 05
 is left for the next command.
+When nothing matches, the bytes some pattern was still matching are
+consumed, and the byte on which every pattern failed is left.
 .Pp
-Because of this, unmatched input never builds up: the input buffer only
+A command decides by the end of the read in which its first match
+appeared, so unmatched input never builds up: the input buffer only
 holds the rest of the latest read.
 .Ss Cut short
 While waiting for input, an
@@ -542,8 +1520,12 @@ command is cut short when its timeout
 expires, when it has issued its maximum number of reads
 .Pq Fl r ,
 or when the input ends.
-A pattern that has matched by then counts as matched; the bytes looked
-at are consumed.
+If no pattern has matched by then, nothing matches: the
+.Ic expect
+fails, or the
+.Ic match
+runs its
+.Ic otherwise .
 .Ss Memory
 The memory matching needs is fixed when the script is parsed, and is
 allocated before it runs.
@@ -570,6 +1552,9 @@ With
 reports how much a script uses, so the limit can be lowered;
 .Fl nv
 does this without running the script.
+.Fl Fl max-match-memory Ns = Ns Cm report
+reports it too, with no limit at all, which is a way to find out what a
+script needs.
 .Sh EXIT STATUS
 .Nm
 exits with 0 if the script ran to completion, ended with

@@ -720,7 +720,7 @@ control-argument ::= [ "-" ] number
                    | ( "hex" | "dec" | "bin" ) "[" digits* "]"
 config-name      ::= word | "timeout"
 config-value     ::= [ "-" ] number
-                   | "none" | string
+                   | "none" | "true" | "false" | string
 string           ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
 digits           ::= a byte in the string's base: up to ff in hex, 255 in dec or 11111111 in bin
 number           ::= decimal number, such as 2, 1_000, 0.5 or 1e-3

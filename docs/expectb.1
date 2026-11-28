@@ -671,6 +671,7 @@ command          ::= name [ ":" decl-type ] "=" source
                    | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send" | "sleep" ) item+ ";"
                    | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
                    | xtce-name "=" item+ ";"
+                   | "space_system" xtce-name block
 unpack-expr      ::= "unpack" xtce-name item+
 pack-entry       ::= word "=" item+ ";"
 block            ::= "{" command* "}"
@@ -678,8 +679,8 @@ extra-clause     ::= try-clause
                    | ( "timeout" | "eof" ) [ bound-name ] block
 type             ::= word
                    | "[" type ";" number "]"
-decl-type        ::= type
-                   | "/" word ( "/" word )*
+decl-type        ::= [ "/" ] word ( "/" word )*
+                   | "[" type ";" number "]"
 source           ::= item+ ";"
                    | "expect" match-opt* expect-expr ";"
                    | "match" match-opt* "{" try-clause+ match-end* "}"
@@ -716,6 +717,8 @@ expect-expr      ::= quantified* [ ( "|" quantified* )+ ]
 quantified       ::= atom | ".."
                    | ( ".." | atom ) quantifier
 quantifier       ::= "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat
+                   | "{(" item+ ")" [ "," ] "}" [ "?" ]
+                   | "{(" item+ ")" "," "(" item+ ")" "}" [ "?" ]
 atom             ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
                    | string | "." | "$" | "^" | name | xtce-name
                    | "(" expect-expr ")"
@@ -854,7 +857,8 @@ prints an error showing the pattern and the last bytes looked at, up to
 256 of them, and exits with a failure status.
 .Pp
 .Ic within Ar seconds ,
-a positive number, or numbers and operators in parentheses, as
+a positive number, or numbers, operators and variables given to the
+script in parentheses, as
 .Li within (2 * 60) ,
 is the timeout for this command alone, in place of
 .Cm config timeout ,
@@ -877,7 +881,8 @@ starting
 needs
 .Ic max unbounded .
 .Ic max Ar bytes ,
-a positive whole number, or numbers and operators in parentheses, as
+a positive whole number, or numbers, operators and variables given to
+the script in parentheses, as
 .Li max (4 * 1024) ,
 is the most the command keeps of what came,
 for its value, its captures and the names its clauses bind: beyond it,
@@ -1296,9 +1301,14 @@ which may be a whole number such as
 .Ql 2 ,
 include a fraction such as
 .Ql 0.5 ,
-or be worked out from numbers and operators when the script is parsed,
-as
-.Ql 60.0 * 1.5 .
+or be worked out when the script is parsed from numbers, operators and
+the variables given to the script, as
+.Ql 60.0 * 1.5
+or
+.Ql $delay * 2.0 ,
+where a variable given as text, as
+.Fl Fl var
+gives it, is a number if its text is one.
 It must not be negative.
 .El
 .Ss Names and values
@@ -1674,6 +1684,43 @@ with them if they don't decode, and carries on.
 .Pp
 Each name is looked up when the script is parsed, and one the document
 doesn't have, or a value known not to fit, is a syntax error.
+A path may be absolute, as
+.Li ${/ICMP/SequenceNumber} ,
+or relative, resolved by XTCE's own rules: from the top, or, in
+.Ic space_system Li ${ Ns Ar path Ns Li } No { Ar commands No } ,
+from that SpaceSystem, so that in
+.Li space_system ${/ICMP/V4} { ... }
+a container's type may be written
+.Li EchoReply
+and a parameter
+.Li ${SequenceNumber} .
+A container's type that isn't a single built-in type's name, as
+.Li V4/EchoReply ,
+is relative in the same way.
+.Pp
+A parameter may be an integer, a float, a boolean, an enumeration, which
+is its value, an integer of its encoding's size, a string, which is its
+bytes, or binary.
+The member of an aggregate and the element of an array are named in the
+path, as
+.Li ${/SC/Tlm/Att.x}
+and
+.Li ${/SC/Tlm/Arr[2]} ,
+and as fields, as
+.Li $v.Att.x
+and
+.Li $v.Arr[2] ;
+to index the bytes of a binary field, write it in parentheses, as
+.Li ($v.Data)[0] .
+.Pp
+The value a
+.Ic try
+or an
+.Ic expect
+matches with a container's pattern alone, as in
+.Li match { try($r) ${/ICMP/V4/EchoReply} { ... } } ,
+has the container's type, so its fields can be read, as
+.Li $r.SequenceNumber .
 .Sh MATCHING
 .Ic expect
 and each
@@ -1793,6 +1840,13 @@ to
 .Ar m
 times
 .El
+.Pp
+A count may instead be worked out when the script is parsed, in
+parentheses, from numbers, operators and the variables given to the
+script, as in
+.Ql .{($n)}
+or
+.Ql .{($n), ($n * 2)}\&? .
 .Pp
 A
 .Ic {

@@ -3267,6 +3267,45 @@ mod tests {
     }
 
     #[test]
+    fn test_constants_from_variables() {
+        // Variables given to the script, as --var gives them, as text,
+        // are constants within, max, sleep and repetition counts may use
+        let vars = vec![
+            ("n", Value::Bytes(b"3".to_vec())),
+            ("t", Value::Bytes(b"0.25".to_vec())),
+            ("word", Value::Bytes(b"abc".to_vec())),
+        ];
+        let options = CompileOptions::default();
+        let compile = |script: &str| {
+            super::compile_script(script, &options, &vars)
+                .map(|c| c.cmds)
+                .map_err(|e| e.to_string())
+        };
+        let cmds = compile(
+            "expect within ($t * 4.0) max ($n * 100) .{($n)} \"z\"; \
+             expect .{($n - 1), ($n)}? \"y\"; send \"ok\"; sleep $t;",
+        )
+        .unwrap();
+        assert!(cmds.to_string().contains(".{3} hex [7a]"), "{}", cmds);
+        let r = run_cmds(cmds, vec![Some(b"abcz"), Some(b"dey")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"ok");
+        for (script, want) in [
+            ("expect .{($m)};", "isn't known when the script is parsed"),
+            (
+                "expect .{($word)};",
+                "isn't known when the script is parsed",
+            ),
+            ("expect .{($n), (2)};", "least count is more than its most"),
+            ("expect .{($n - 4)};", "a whole number"),
+            ("sleep $n - 4;", "isn't negative"),
+        ] {
+            let message = compile(script).err().unwrap();
+            assert!(message.contains(want), "{}: {}", script, message);
+        }
+    }
+
+    #[test]
     fn test_typed_names_in_patterns() {
         // A typed number, or an array, matches its bytes in its byte order
         let r = run(
@@ -3302,7 +3341,10 @@ mod tests {
             ("$x = 1 as u8be;", "isn't a built-in type"),
             ("$x = 1; if $x { }", "if takes a bool"),
             ("$x = true + true;", "doesn't apply to a bool"),
-            ("expect within (1 + $x) \"a\";", "names and bytes"),
+            (
+                "expect within (1 + $x) \"a\";",
+                "isn't known when the script is parsed",
+            ),
             ("$x = expect \"a\"; $y: u8 = expect \"b\";", "gives bytes"),
         ];
         for (script, want) in errors {

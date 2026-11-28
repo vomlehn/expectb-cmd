@@ -657,7 +657,7 @@ program          ::= command*
 command          ::= name [ ":" type ] "=" source
                    | name ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) item+ ";"
                    | "break" [ item+ ] ";"
-                   | ( call-expr | "memory" ) ";"
+                   | ( call-expr | "memory" | unpack-expr ) ";"
                    | "config" config-name "=" config-value+ ";"
                    | "crc" word "{" crc-param* "}"
                    | "exit" ( "success" | "failure" | number ) ";"
@@ -670,6 +670,9 @@ command          ::= name [ ":" type ] "=" source
                    | "match" match-opt* "{" try-clause+ match-end* "}"
                    | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send" | "sleep" ) item+ ";"
                    | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
+                   | xtce-name "=" item+ ";"
+unpack-expr      ::= "unpack" xtce-name item+
+pack-entry       ::= word "=" item+ ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
                    | ( "timeout" | "eof" ) [ bound-name ] block
@@ -683,13 +686,15 @@ source           ::= item+ ";"
                    | ( "expect_tty" | "expect_tty_secret" ) [ max-opt ] [ item+ ] ";"
                    | "config" config-name ";"
                    | "pattern" expect-expr ";"
+                   | "pack" xtce-name [ "{" pack-entry* "}" ] ";"
+                   | unpack-expr ";"
 call-expr        ::= "call" word "(" call-args ")"
 call-arg         ::= item+
                    | word
 call-args        ::= [ call-arg ( "," call-arg )* ]
 else-part        ::= "else" block
                    | "else" "if" item+ block [ else-part ]
-item             ::= string | name | "timeout" | "eof" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
+item             ::= string | name | "timeout" | "eof" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
                    | ( "hex" | "dec" | "bin" ) "[" digits* "]"
                    | "as" type
                    | [ "text" ] "(" item+ ")"
@@ -729,6 +734,7 @@ lazy-repeat      ::= repeat "?", with no space
 based-number     ::= "0x" followed by hex digits, or "0b" by binary ones, with _ allowed between them
 word             ::= letter or _ followed by letters, digits and _
 name             ::= "$" followed by a letter or _, then letters, digits and _
+xtce-name        ::= "${" followed by an XTCE path, then "}", on one line
 comment          ::= "#" to end of line
 .Ed
 .\" END GENERATED SYNTAX
@@ -1597,6 +1603,42 @@ sending a number with no byte order, are found then.
 Every value's room is known when the script is parsed, so working out an
 expression allocates nothing.
 Types from an XTCE document aren't supported yet.
+.Ss XTCE
+A script run by a program that gives it an XTCE document, through
+.Xr libexpectb 3 ,
+can name the document's parameters and containers by their paths, in
+.Li ${ Ns No ... Ns Li } ,
+as in
+.Li ${/ICMP/SequenceNumber} .
+The
+.Nm
+command doesn't read XTCE yet.
+.Bl -tag -width Ds
+.It Li ${ Ns Ar parameter Ns Li } No = Ar value ;
+sets the parameter's current value, given its type, as a typed
+assignment does.
+.It Li ${ Ns Ar parameter Ns Li }
+in an expression is its current value, a number of the expectb type of
+the parameter's encoding, such as
+.Cm u16be ,
+or bytes; it is an error if the parameter has no value yet.
+.It Li $ Ns Ar name No = Ic pack Li ${ Ns Ar container Ns Li } Oo { Ar entry No = Ar value ; No ... } Oc ;
+sets the entries the block gives, by the names the container gives them,
+then packs the container from its parameters' current values, the XTCE
+filling in what it fixes, such as the values restriction criteria give.
+.It Ic unpack Li ${ Ns Ar container Ns Li } Ar value ;
+unpacks the bytes as the container, or one that restricts it, setting the
+current value of every parameter it holds; bytes that don't decode end
+the script with a failure status, and set none.
+Assigned,
+.Li $r = unpack ... ;
+gives the bytes, or
+.Cm nomatch
+with them if they don't decode, and carries on.
+.El
+.Pp
+Each name is looked up when the script is parsed, and one the document
+doesn't have, or a value known not to fit, is a syntax error.
 .Sh MATCHING
 .Ic expect
 and each

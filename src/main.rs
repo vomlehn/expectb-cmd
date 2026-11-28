@@ -1808,7 +1808,11 @@ mod tests {
             Ok(cmds) => panic!("expected an error, got {}", cmds),
             Err(ExpectbAppError::ParseError(msg)) => {
                 assert!(msg.contains("Line 1: column 7: "), "{}", msg);
-                assert!(msg.contains("Invalid sleep time \"-1\""), "{}", msg);
+                assert!(
+                    msg.contains("sleep takes a number of seconds that isn't"),
+                    "{}",
+                    msg
+                );
             }
             Err(e) => panic!("unexpected error {}", e),
         }
@@ -2370,7 +2374,7 @@ mod tests {
             "--mem-alloc=parsing-only",
             "-c",
             "send \"hi\"; if hex [01] == hex [01] { memory; } loop { break; } \
-             $t = call timestamp(); if $t hex [01] != $t { send $t; }",
+             $t = call timestamp(); if ($t hex [01]) != $t { send $t; }",
             "file",
             "/dev/null",
             "/dev/null",
@@ -2573,7 +2577,7 @@ mod tests {
                  $r = call received(\"a\" \"b\"); send $r; }} }} \
              $l = loop {{ break $a \"!\"; }} \
              $c = call crc16_ibm_3740($a \"llo\", be); \
-             if $a \"llo\" == \"hello\" {{ send $l; }} \
+             if ($a \"llo\") == \"hello\" {{ send $l; }} \
              $h = config host; $f = config log_file; \
              if $f == none {{ $e = \"\"; eprint text($e $e); \
                  print text($e $e); send_tty text($e) text($e); }} \
@@ -3090,6 +3094,157 @@ mod tests {
         );
     }
 
+    /// The script the expression tests run, and the bytes it sends
+    const EXPRESSIONS: (&str, &[u8]) = (
+        "$seq: u16be = 0x1234; $n = $seq + 1; send $n; \
+         send \"id \" $n + 1 hex [0a]; \
+         $b: u8 = 200; send $b - 100; \
+         $x = $n as u16le; send $x; \
+         $a: [u8; 3] = [1, 2, 3]; send $a; send $a[1..]; \
+         $h = hex [01 02 03 04]; send $h[2..4] as u16be as u32be; \
+         if $n > 3 && $b == 200 { send \"y\"; } else { send \"n\"; } \
+         $c = 5; $c += 2; if $c == 7 { send \"7\"; } \
+         send ($n >> 8) as u8; \
+         $s = \"ab\" $h[0..=1]; send $s; \
+         if (\"a\" \"b\") == \"ab\" { send \"j\"; } \
+         $f: f32be = 1.5; send $f; \
+         send call crc16_ibm_3740(\"123456789\", be); \
+         if call crc16_ibm_3740(\"1\", be) != hex [00 00] { send \"c\"; } \
+         $i: i8 = 5; send $i -1; send $i (-1 as i8); \
+         $l = 3; $l <<= 2; if $l == 12 || call missing_never_called() { \
+             send 0b1010_1010 as u8; } \
+         println \"n = \" $n + 1 \", a = \" $a;",
+        b"\x12\x35id \x12\x36\x0a\x64\x35\x12\x01\x02\x03\x02\x03\
+          \x00\x00\x03\x04y7\x12ab\x01\x02j\x3f\xc0\x00\x00\x29\xb1c\
+          \x04\x05\xff\xaa",
+    );
+
+    #[test]
+    fn test_expressions() {
+        // The call in the || isn't made, as the left side decides it, so
+        // a function the table lacks would only fail when parsed
+        let script = EXPRESSIONS.0.replace(
+            " || call missing_never_called()",
+            " || call timestamp() == \"never\"",
+        );
+        let r = run(&script, vec![]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, EXPRESSIONS.1);
+        // A call on the right of && or || is made only when the left side
+        // doesn't decide: this one fails if it is made
+        let failing = "call crc16_ibm_3740(\"1\", sideways) == hex []";
+        let r = run(
+            &format!(
+                "if true || {f} {{ send \"t\"; }} \
+                 if false && {f} {{ }} send \"f\";",
+                f = failing
+            ),
+            vec![],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"tf");
+        let r = run(&format!("if false || {} {{ }}", failing), vec![]);
+        assert!(format!("{:?}", r.result).contains("be or le"));
+    }
+
+    #[test]
+    fn test_expressions_without_allocating() {
+        let dir = std::env::temp_dir()
+            .join(format!("expectb-expr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("out");
+        let script = EXPRESSIONS
+            .0
+            .replace(" || call missing_never_called()", "")
+            .replace("println \"n = \" $n + 1 \", a = \" $a;", "");
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "--mem-alloc=parsing-only",
+            "-c",
+            &script,
+            "file",
+            "/dev/null",
+            output.to_str().unwrap(),
+        ]);
+        assert!(matches!(r, Ok(true)), "{:?}", r);
+        assert_eq!(std::fs::read(&output).unwrap(), EXPRESSIONS.1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_expression_errors() {
+        // Found when the script is parsed
+        let errors = [
+            ("$x: u16 = 1; send $x;", "no byte order"),
+            ("send 5;", "no size or byte order"),
+            ("$a: u8 = 1; $b: u16 = 2; $c = $a + $b;", "same type"),
+            ("if hex [01] { }", "if takes a bool"),
+            ("if 1 < 2 < 3 { }", "comparisons can't follow"),
+            ("$x: u8 = 1.5;", "can't be given the type u8"),
+            ("$x: u8 = hex [01];", "read bytes as a number"),
+            (
+                "$x = hex [01 02] as u32be;",
+                "2 bytes can't be read as a u32be",
+            ),
+            ("$x = 1 + \"a\";", "+ takes numbers, not bytes"),
+            ("$x: u16 = 1; $y = -$x;", "doesn't apply to a u16"),
+            ("$x = [1, 2.5];", "must have one type"),
+            ("$x: u17 = 1;", "isn't a built-in type"),
+            ("$x = 1 as u8be;", "isn't a built-in type"),
+            ("$x = 1; if $x { }", "if takes a bool"),
+            ("$x = true + true;", "doesn't apply to a bool"),
+            ("expect within (1 + $x) \"a\";", "names and bytes"),
+            ("$x = expect \"a\"; $y: u8 = expect \"b\";", "gives bytes"),
+        ];
+        for (script, want) in errors {
+            let msg = parse_error(script);
+            assert!(msg.contains(want), "{}: {}", script, msg);
+        }
+        // Found when it runs
+        let failures = [
+            ("$x: u8 = 256;", "256 doesn't fit in a u8"),
+            ("$x: u8 = 255; $y = $x + 1;", "overflow"),
+            ("$z = 1 / 0;", "divides by zero"),
+            ("$h = hex [01]; send $h[3];", "out of range"),
+            ("$h = hex [01]; send $h[0..2];", "out of range"),
+            ("$x = 1 << 200;", "shifts too far"),
+            (
+                "$t = call timestamp(); $u = $t as u8;",
+                "can't be read as a u8",
+            ),
+        ];
+        for (script, want) in failures {
+            let r = run(script, vec![]);
+            let msg = format!("{:?}", r.result);
+            assert!(msg.contains(want), "{}: {}", script, msg);
+        }
+    }
+
+    #[test]
+    fn test_expressions_display() {
+        for script in [
+            "$x: u16be = 1 + 2 * 3;",
+            "$x = (1 + 2) * 3;",
+            "$x = -(1 + 2) as i8;",
+            "$x = 1 - (2 - 3);",
+            "$x = [1, 2, 3];",
+            "$x = hex [01 02];\n$y = $x[0..1] $x[1..=1] $x[..];",
+            "$x = 1;\n$x += 2;",
+            "$x: [u8; 2] = [1, 2];\nsend $x (-1 as i8);",
+            "if 1 < 2 && !(3 == 4) || true {\n}",
+            "$x = 0.5 * 2.0;",
+            "$x = call timestamp() == hex [] || false;",
+        ] {
+            let once = compile_to_string(script);
+            assert_eq!(compile_to_string(&once), once, "{}", script);
+        }
+        assert_eq!(
+            compile_to_string("$x = 1+2*3 as u8;"),
+            "$x = 1 + 2 * 3 as u8;"
+        );
+        assert_eq!(compile_to_string("$x = (1 + 2);"), "$x = 1 + 2;");
+    }
+
     #[test]
     fn test_compile_invalid_byte() {
         match compile("send hex [01\n 123];") {
@@ -3163,7 +3318,8 @@ mod tests {
     #[test]
     fn test_compile_dot_and_numbers() {
         assert_eq!(compile_to_string("sleep .5;"), "sleep 0.5;");
-        assert_eq!(compile_to_string("sleep +1;"), "sleep 1;");
+        // sleep takes a constant: numbers and operators
+        assert_eq!(compile_to_string("sleep 2.0 * 0.25;"), "sleep 0.5;");
         assert_eq!(compile_to_string("expect ..;"), "expect . .;");
     }
 

@@ -651,49 +651,59 @@ is a pattern, described under
 .\" BEGIN GENERATED SYNTAX: made from parser.lalrpop by "make grammar"; do not edit
 .Bd -literal
 program          ::= command*
-command          ::= name "=" source
-                   | "break" [ value-piece+ ] ";"
+command          ::= name [ ":" type ] "=" source
+                   | name ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) item+ ";"
+                   | "break" [ item+ ] ";"
                    | ( call-expr | "memory" ) ";"
-                   | "config" config-name "=" ( number | "none" | string )+ ";"
+                   | "config" config-name "=" config-value+ ";"
                    | "crc" word "{" crc-param* "}"
                    | "exit" ( "success" | "failure" | number ) ";"
+                   | "exit" "-" number ";"
                    | "expect" "continue" ";"
                    | "expect" match-opt* expect-expr ";"
                    | ( "expect_before" | "expect_after" ) "{" extra-clause* "}"
-                   | "if" cond block [ else-part ]
+                   | "if" item+ block [ else-part ]
                    | "loop" "{" command* "}"
                    | "match" match-opt* "{" try-clause+ match-end* "}"
-                   | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" ) print-piece+ ";"
-                   | "send" value-piece+ ";"
+                   | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send" | "sleep" ) item+ ";"
                    | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
-                   | "sleep" number ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
                    | ( "timeout" | "eof" ) [ bound-name ] block
-source           ::= value-piece+ ";"
+type             ::= [ "/" ] word
+                   | "[" type ";" number "]"
+source           ::= item+ ";"
                    | "expect" match-opt* expect-expr ";"
                    | "match" match-opt* "{" try-clause+ match-end* "}"
                    | "loop" block
-                   | call-expr ";"
                    | "env" string ";"
-                   | ( "expect_tty" | "expect_tty_secret" ) [ max-opt ] print-piece* ";"
+                   | ( "expect_tty" | "expect_tty_secret" ) [ max-opt ] [ item+ ] ";"
                    | "config" config-name ";"
                    | "pattern" expect-expr ";"
 call-expr        ::= "call" word "(" call-args ")"
-call-arg         ::= value-piece+
+call-arg         ::= item+
                    | word
 call-args        ::= [ call-arg ( "," call-arg )* ]
 else-part        ::= "else" block
-                   | "else" "if" cond block [ else-part ]
-cond             ::= value-piece+ ( "==" | "!=" ) value-piece+
-value-piece      ::= ( "hex" | "dec" | "bin" ) "[" digits* "]"
-                   | string | name | "timeout" | "eof" | "nomatch" | number | "none"
-crc-param        ::= word ( hex-number | number | "true" | "false" ) ";"
+                   | "else" "if" item+ block [ else-part ]
+item             ::= string | name | "timeout" | "eof" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
+                   | ( "hex" | "dec" | "bin" ) "[" digits* "]"
+                   | "as" type
+                   | [ "text" ] "(" item+ ")"
+                   | "[" bracket-body "]"
+bracket-body     ::= [ item+ ( "," item+ )* [ "," ] ]
+                   | [ item+ ] ".." [ item+ ]
+                   | [ item+ ] "..=" item+
+crc-param        ::= word ( based-number | number | "true" | "false" ) ";"
 max-opt          ::= "max" ( number | "unbounded" )
+                   | "max" "(" item+ ")"
 match-opt        ::= max-opt | "peek"
                    | "within" number
+                   | "within" "(" item+ ")"
 expect-expr      ::= quantified* [ ( "|" quantified* )+ ]
-quantified       ::= atom [ "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat ]
+quantified       ::= atom | ".."
+                   | ( ".." | atom ) quantifier
+quantifier       ::= "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat
 atom             ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
                    | string | "." | "$" | "^" | name
                    | "(" expect-expr ")"
@@ -702,18 +712,18 @@ expect-byte      ::= digits [ ":" digits ]
 match-end        ::= ( "timeout" | "eof" | "otherwise" ) [ bound-name ] block
 bound-name       ::= "(" name ")"
 try-clause       ::= "try" bound-name expect-expr "{" command* "}"
-print-piece      ::= string | name
-                   | ( "hex" | "dec" | "bin" ) "[" digits* "]"
-                   | "text" "(" value-piece+ ")"
-control-argument ::= number | word | string
+control-argument ::= [ "-" ] number
+                   | word | string
                    | ( "hex" | "dec" | "bin" ) "[" digits* "]"
 config-name      ::= word | "timeout"
+config-value     ::= [ "-" ] number
+                   | "none" | string
 string           ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
 digits           ::= a byte in the string's base: up to ff in hex, 255 in dec or 11111111 in bin
-number           ::= decimal number, such as 2, 0.5 or 1e-3
+number           ::= decimal number, such as 2, 1_000, 0.5 or 1e-3
 repeat           ::= "{" n [ "," [ m ] ] "}", with no spaces
 lazy-repeat      ::= repeat "?", with no space
-hex-number       ::= "0x" followed by hex digits
+based-number     ::= "0x" followed by hex digits, or "0b" by binary ones, with _ allowed between them
 word             ::= letter or _ followed by letters, digits and _
 name             ::= "$" followed by a letter or _, then letters, digits and _
 comment          ::= "#" to end of line
@@ -746,13 +756,17 @@ and
 .Ic try
 take a pattern, built from the same pieces; see
 .Sx MATCHING .
+Numbers, typed values and operators are described under
+.Sx Expressions .
 .Ss Commands
 .Bl -tag -width Ds
 .It Ic send Ar value ;
 Send the bytes of
 .Ar value :
-byte and text strings and names, joined, as in
-.Ql send hex [02] $body hex [03]; .
+byte and text strings, names and expressions, joined, as in
+.Ql send hex [02] $body hex [03]; ,
+each number in its type's byte order; see
+.Sx Expressions .
 A name whose value isn't bytes, such as one holding
 .Cm timeout ,
 is an error when the command runs.
@@ -827,7 +841,9 @@ prints an error showing the pattern and the last bytes looked at, up to
 256 of them, and exits with a failure status.
 .Pp
 .Ic within Ar seconds ,
-a positive number, is the timeout for this command alone, in place of
+a positive number, or numbers and operators in parentheses, as
+.Li within (2 * 60) ,
+is the timeout for this command alone, in place of
 .Cm config timeout ,
 as
 .Xr expect 1 Ns 's
@@ -848,7 +864,9 @@ starting
 needs
 .Ic max unbounded .
 .Ic max Ar bytes ,
-a positive whole number, is the most the command keeps of what came,
+a positive whole number, or numbers and operators in parentheses, as
+.Li max (4 * 1024) ,
+is the most the command keeps of what came,
 for its value, its captures and the names its clauses bind: beyond it,
 the oldest bytes are dropped, and
 .Fn truncated
@@ -1152,20 +1170,24 @@ whatever the I/O object is, as
 .Ic send_tty
 does, so that it reaches the user whatever standard output is; if there
 is no terminal, on standard error.
-.It Ic if Ar a No == Ar b No { Ar commands No } Oo Ic else if No ... Oc Oo Ic else No { Ar commands No } Oc
+.It Ic if Ar condition No { Ar commands No } Oo Ic else if No ... Oc Oo Ic else No { Ar commands No } Oc
 Execute the commands of the first condition that holds, or those of
 .Ic else .
-A condition is
-.Ar a No == Ar b
+A condition is an expression that gives a bool, such as
+.Ar a No == Ar b ,
+.Ar a No != Ar b
 or
-.Ar a No != Ar b ,
-where each side is a value.
+.Li $n > 3 && $ok ;
+see
+.Sx Expressions .
 Bytes are equal when they are the same bytes; a value of kind
 .Cm nomatch ,
 .Cm timeout
 or
 .Cm eof
 equals only the word for its kind; numbers compare as numbers.
+Pieces joined are compared in parentheses, as
+.Li if ($a \(dqllo\(dq) == \(dqhello\(dq { ... } .
 .It Ic call Ar function Ns ( Ar arg , ... ) ;
 Call a function, whose result isn't kept; with
 .Li $x = call ... ;
@@ -1235,9 +1257,12 @@ it shows whether memory use grows from one time round to the next.
 Pause for
 .Ar seconds ,
 which may be a whole number such as
-.Ql 2
-or include a fraction such as
-.Ql 0.5 .
+.Ql 2 ,
+include a fraction such as
+.Ql 0.5 ,
+or be worked out from numbers and operators when the script is parsed,
+as
+.Ql 60.0 * 1.5 .
 It must not be negative.
 .El
 .Ss Names and values
@@ -1256,8 +1281,11 @@ Using a name where it isn't bound is a syntax error.
 A name's value comes from:
 .Bl -tag -width Ds
 .It Ar value
-byte and text strings and names, joined:
+byte and text strings, names and expressions, joined:
 .Li $x = hex [02] $body hex [03] ;
+.Li $n = $seq + 1 ;
+or, with a type,
+.Li $seq: u16be = 0 ;
 .It Ic expect Oo Ar options Oc Ar pattern ;
 the bytes the pattern matched;
 .It Ic match Oo Ar options Oc No { ... }
@@ -1379,6 +1407,161 @@ as in
 sets that one statement's limit, whatever
 .Fl Fl expect-tty-max
 says.
+.Ss Expressions
+Values can be numbers of Rust's types, worked out with Rust's operators.
+A script that uses none is unchanged: pieces written next to each other
+are joined, as in
+.Li send \(dqid \(dq $n hex [0d 0a]; .
+.Pp
+A name may be given a type after a colon, as
+.Li $seq: u16be = 0; .
+The types are
+.Cm u8 ,
+.Cm u16 ,
+.Cm u32 ,
+.Cm u64 ,
+.Cm i8 ,
+.Cm i16 ,
+.Cm i32 ,
+.Cm i64 ,
+.Cm f32 ,
+.Cm f64
+and
+.Cm bool ;
+each wider than a byte also with a byte order, as
+.Cm u16be
+and
+.Cm u16le ;
+.Cm bytes ,
+what values are with no type; and arrays, as
+.Li [u16be; 3] .
+An assignment with no type takes its value's: bytes stay bytes, and
+.Li $n = $seq + 1;
+is a
+.Cm u16be .
+Each assignment binds the name anew, so a type belongs to that binding.
+.Pp
+Integers are written in decimal, after
+.Ql 0x
+in hex or after
+.Ql 0b
+in binary, and floats as
+.Ql 21.5
+or
+.Ql 1e-3 ,
+with
+.Ql _
+allowed between digits.
+A number written in the script takes the type it meets, as the 1 in
+.Li $seq + 1
+does; alone, an integer is an
+.Cm i64 ,
+not Rust's
+.Cm i32 ,
+and a float an
+.Cm f64 .
+.Cm true
+and
+.Cm false
+are bools.
+.Pp
+The operators are Rust's, with Rust's precedence, tightest first:
+.Bl -column "== != < <= > >=" -offset indent
+.It Li a[i] , a[i..j] Ta an element, and a slice
+.It Li -x , !x Ta negation, and logical or bitwise not
+.It Li as Ta conversion
+.It Li * / % Ta multiply, divide, remainder
+.It Li + - Ta add, subtract
+.It Li << >> Ta shifts
+.It Li & Ta bitwise and
+.It Li ^ Ta bitwise exclusive or
+.It Li \&| Ta bitwise or
+.It Li == != < <= > >= Ta comparisons, giving a bool
+.It Li && Ta logical and
+.It Li || Ta logical or
+.El
+.Pp
+Both sides of an operator have the same type, and
+.Ic as
+converts as Rust's does: integers wrap, and floats become integers
+rounded toward zero and saturated.
+Overflow, dividing an integer by zero and an index out of range are
+errors when they happen, ending the script as a failed
+.Ic expect
+does.
+Comparisons can't follow one another, as in
+.Li a < b < c .
+.Li &&
+and
+.Li ||
+work out their right side only when the left side doesn't decide.
+.Li ==
+compares bytes byte by byte, and a kind with its word, as
+.Li $r == timeout ;
+values of different sorts aren't equal.
+.Pp
+Joining binds loosest of all.
+An operator after a value always continues it, so
+.Li $a -1
+is a subtraction and
+.Li $a [0]
+an index; a negative number or an array to be joined is written in
+parentheses, as
+.Li $a (-1 as i8) .
+Pieces in parentheses are joined into one value.
+In a print command, a text string that starts a piece is text.
+.Pp
+A number is joined, or sent, in its type's byte order:
+.Li send $seq;
+sends two bytes for a
+.Cm u16be .
+A number of a type with no byte order, such as
+.Cm u16 ,
+or written alone, such as
+.Li 5 ,
+can't be joined or sent; one-byte types need no order.
+.Ic as
+reads bytes as a number, as
+.Li $hdr[2..4] as u16be ,
+gives a number's bytes with
+.Li as bytes ,
+and changes a number's order, as
+.Li $n as u16le .
+.Pp
+An array is written as
+.Li [1, 2, 3] ,
+its elements all of one type, and is joined, or sent, as its elements'
+bytes.
+Bytes are indexed as an array of
+.Cm u8 .
+.Li $a[i]
+is an element and
+.Li $a[i..j]
+a slice, with
+.Ql ..=
+for an inclusive end, and either bound left out for the start or the
+end.
+A slice is never longer than what it is cut from, so its bounds may be
+any expression.
+.Pp
+.Ic call
+gives a value wherever an expression can be, as in
+.Li if call received($r) == hex [06] { ... } .
+.Pp
+.Li $x += 1;
+is
+.Li $x = $x + 1; ,
+binding
+.Li $x
+anew with the same type, as each of Rust's other assignment operators,
+.Li -= *= /= %= &= |= ^= <<= >>= ,
+does too.
+.Pp
+The errors of type that can be seen when the script is parsed, such as
+sending a number with no byte order, are found then.
+Every value's room is known when the script is parsed, so working out an
+expression allocates nothing.
+Types from an XTCE document aren't supported yet.
 .Sh MATCHING
 .Ic expect
 and each

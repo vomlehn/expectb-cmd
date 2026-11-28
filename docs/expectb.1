@@ -45,6 +45,10 @@ As a test tool, a script plays the other end of a protocol, and
 .Nm
 exits with a failure status as soon as the software under test says
 something unexpected, which suits it to continuous integration.
+This makes
+.Nm
+a tool for protocol verification: a script checks, exchange by
+exchange, that an implementation does what its protocol requires.
 .It
 As a communications tool, the same scripts carry out canned exchanges,
 such as logging in, configuring a device or polling for a status.
@@ -53,6 +57,21 @@ Through
 a Rust, C, C++ or Python program can run them as part of its own work,
 giving the scripts functions of its own to call.
 .El
+.Pp
+For protocol verification, a script may use an XTCE document, which
+specifies each piece of a protocol bit for bit: every field's size,
+encoding, byte order and position, and the values that tell one message
+from another.
+The script builds, matches and reads messages by their XTCE names, as
+described in
+.Sx XTCE
+below, and every name and value is checked against the document when
+the script is parsed.
+Bit error injection is being added: a bit error rate, set with
+.Ic config
+separately for input and output, under which a datagram that would hold
+an error, judged by its whole size, is dropped, and bits of a stream are
+flipped.
 .Pp
 As with
 .Xr expect 1 ,

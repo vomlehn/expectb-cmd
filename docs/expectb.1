@@ -671,9 +671,11 @@ command          ::= name [ ":" decl-type ] "=" source
                    | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send" | "sleep" ) item+ ";"
                    | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
                    | xtce-name "=" item+ ";"
+                   | xtce-name "=" "{" pack-entry* "}" ";"
                    | "space_system" xtce-name block
 unpack-expr      ::= "unpack" xtce-name item+
 pack-entry       ::= word "=" item+ ";"
+                   | word "=" "{" pack-entry* "}" ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
                    | ( "timeout" | "eof" ) [ bound-name ] block

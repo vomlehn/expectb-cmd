@@ -717,7 +717,7 @@ quantified       ::= atom | ".."
                    | ( ".." | atom ) quantifier
 quantifier       ::= "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat
 atom             ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
-                   | string | "." | "$" | "^" | name
+                   | string | "." | "$" | "^" | name | xtce-name
                    | "(" expect-expr ")"
 expect-byte      ::= digits [ ":" digits ]
                    | digits "-" digits
@@ -1639,9 +1639,15 @@ as in
 the container packed from the fields the block gives, by the names the
 container gives them, and the current values of the others, the XTCE
 filling in what it fixes.
-Any other value given a name of a container's type, as in
-.Li $reply: /ICMP/V4/EchoReply = expect within 1 .{24}; ,
-is checked to be the container, or one that restricts it, and is
+An
+.Ic expect
+with no pattern, as in
+.Li $reply: /ICMP/V4/EchoReply = expect within 1; ,
+expects the container, as
+.Li ${ Ns Ar container Ns Li }
+in its pattern would.
+Any other value given a name of a container's type is checked to be the
+container, or one that restricts it, and is
 .Cm nomatch ,
 with its bytes, if it isn't; no parameter's current value changes.
 Such a value is bytes, sent and matched as any other, and
@@ -1651,6 +1657,10 @@ as in
 is one of its fields, decoded by its type; it is an error for a value
 that isn't the container, such as
 .Cm timeout .
+.It Li ${ Ns Ar container Ns Li }
+in a pattern matches the bytes of the container, which must have a fixed
+size: the bits the XTCE fixes, such as those of the values its
+restriction criteria give, exactly, and the others as any byte.
 .It Ic unpack Li ${ Ns Ar container Ns Li } Ar value ;
 unpacks the bytes as the container, or one that restricts it, setting the
 current value of every parameter it holds; bytes that don't decode end

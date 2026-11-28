@@ -2168,11 +2168,11 @@ mod tests {
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, vec![3]);
         let r = run(
-            "config nocase = true; expect \"abc\"; send hex [01];",
+            "config anycase = true; expect \"abc\"; send hex [01];",
             vec![Some(b"ABC")],
         );
         assert!(r.result.is_ok(), "{:?}", r.result);
-        // Pacing waits for values of several elements, from XTCE
+        // The old names of the pacing settings are gone
         assert!(compile("config send_slow = 1 0.001;").is_err());
         assert!(compile("config send_human = 1 1 1 0 1;").is_err());
     }
@@ -2664,7 +2664,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("log");
         let script = format!(
-            "config log_user = false; config log_file = \"{}\"; expect \"hi\"; \
+            "config log_user = false; config log_all = true; \
+             config log_file = \"{}\"; expect \"hi\"; \
              config log_file = none; expect \"x\";",
             log.display()
         );
@@ -2672,6 +2673,124 @@ mod tests {
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(std::fs::read(&log).unwrap(), b"hi");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_log_options() {
+        let dir = std::env::temp_dir()
+            .join(format!("expectb-log-options-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        std::fs::write(&log, b"old ").unwrap();
+        // What is read is logged as log_user shows it, unless log_all;
+        // send_log writes to the log alone; the log is appended to
+        let script = format!(
+            "config log_user = false; config log_file = \"{}\"; \
+             expect \"a\"; send_log \"[\" text(hex [41]) \"]\"; \
+             config log_all = true; expect \"b\"; config log_file = none;",
+            log.display()
+        );
+        let r = run(&script, vec![Some(b"a"), Some(b"b")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert!(r.output.is_empty());
+        assert_eq!(std::fs::read(&log).unwrap(), b"old [A]b");
+        // log_append = false empties the file first
+        let script = format!(
+            "config log_append = false; config log_file = \"{}\"; \
+             send_log \"new\"; $a = config log_append; \
+             if $a == false {{ send \"y\"; }}",
+            log.display()
+        );
+        let r = run(&script, vec![]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"y");
+        assert_eq!(std::fs::read(&log).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+        // With no log, send_log writes nothing, and isn't an error
+        let r = run("send_log \"x\";", vec![]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        for script in [
+            "config log_append = false;",
+            "config log_all = true;",
+            "send_log \"x\";",
+        ] {
+            assert_eq!(compile_to_string(script), script);
+        }
+    }
+
+    #[test]
+    fn test_config_match_max() {
+        // config match_max sets the default max of what an expect keeps
+        let r = run(
+            "config match_max = 3; $m = config match_max; \
+             if $m == 3 { send \"y\"; } $x = expect .*? \"z\"; send $x;",
+            vec![Some(b"abcdez")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"ydez");
+        for script in ["config match_max = 10;", "config match_max = none;"] {
+            assert_eq!(compile_to_string(script), script);
+        }
+        for script in [
+            "config match_max = 0;",
+            "config match_max = 1.5;",
+            "config match_max = true;",
+        ] {
+            assert!(compile(script).is_err(), "{}", script);
+        }
+        // Memory is sized for the largest, so a none in the script means
+        // a default max with no limit
+        let cmds =
+            compile("config match_max = none; $x = expect .*? \"a\";").unwrap();
+        let wrong = cmds.parsing_only_problems(Some(100), Some(100));
+        assert!(wrong.iter().any(|w| w.contains("no limit")), "{:?}", wrong);
+        let cmds = compile("config match_max = 50; expect \"a\";").unwrap();
+        assert!(cmds.parsing_only_problems(Some(100), Some(100)).is_empty());
+        assert_eq!(cmds.most_match_max(Some(10)), Some(50));
+        assert_eq!(cmds.most_match_max(Some(100)), Some(100));
+        assert_eq!(cmds.most_match_max(None), None);
+    }
+
+    #[test]
+    fn test_on_exit() {
+        // on_exit's commands run when the script ends, however it ends
+        let r = run("on_exit { send \"bye\"; } send \"hi\";", vec![]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"hibye");
+        let r = run("on_exit { send \"bye\"; } exit failure;", vec![]);
+        assert!(
+            matches!(r.result, Ok(Ending::Exited(ExitStatus::Failure))),
+            "{:?}",
+            r.result
+        );
+        assert_eq!(r.output, b"bye");
+        // The last one to run counts, and its exit gives the status
+        let r = run(
+            "on_exit { send \"1\"; } on_exit { send \"2\"; exit success; } \
+             exit failure;",
+            vec![],
+        );
+        assert!(
+            matches!(r.result, Ok(Ending::Exited(ExitStatus::Success))),
+            "{:?}",
+            r.result
+        );
+        assert_eq!(r.output, b"2");
+        // One not reached isn't run
+        let r = run("if false { on_exit { send \"x\"; } }", vec![]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert!(r.output.is_empty());
+        // A failure still runs it, and stays the error
+        let r = run(
+            "on_exit { send \"bye\"; exit success; } expect \"x\";",
+            vec![None],
+        );
+        assert!(r.result.is_err(), "{:?}", r.result);
+        assert_eq!(r.output, b"bye");
+        assert_eq!(
+            compile_to_string("on_exit { send \"a\"; }"),
+            "on_exit { send hex [61]; }"
+        );
     }
 
     #[test]
@@ -3233,9 +3352,133 @@ mod tests {
     }
 
     #[test]
+    fn test_anycase() {
+        // config anycase matches letters in either case, both ways
+        for (pattern, input) in
+            [("password:", &b"PassWord:"[..]), ("ABC", b"abc")]
+        {
+            let r = run(
+                &format!("config anycase = true; expect \"{}\";", pattern),
+                vec![Some(input)],
+            );
+            assert!(r.result.is_ok(), "{}: {:?}", pattern, r.result);
+            let r = run(&format!("expect \"{}\";", pattern), vec![Some(input)]);
+            assert!(r.result.is_err(), "{} matched without anycase", pattern);
+        }
+        // anycase on one expect is for that one alone
+        let r = run(
+            "expect anycase \"abc\"; expect \"def\"; send hex [01];",
+            vec![Some(b"ABCdef")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, vec![1]);
+        let r = run(
+            "expect anycase \"abc\"; expect \"def\";",
+            vec![Some(b"ABCDEF")],
+        );
+        assert!(r.result.is_err());
+        // Only letters change case: hex [5b], [, doesn't match {
+        let r = run("expect anycase hex [5b];", vec![Some(b"{")]);
+        assert!(r.result.is_err());
+        let r = run(
+            "match anycase { try($_) \"ok\" { send hex [01]; } }",
+            vec![Some(b"OK")],
+        );
+        assert_eq!(r.output, vec![1]);
+        assert_eq!(
+            compile_to_string("expect anycase \"a\";"),
+            "expect anycase hex [61];"
+        );
+        assert!(parse_error("config nocase = true;").contains("anycase"));
+        assert!(parse_error("expect anycase anycase \"a\";").contains("twice"));
+        assert!(parse_error("expect sometimes \"a\";").contains("anycase"));
+    }
+
+    #[test]
+    fn test_send_paced() {
+        // config slow and config human are set as XTCE aggregates are, and
+        // pace send slow and send human
+        let slow = "config slow = { Bytes = 2; Seconds = 0.001; };";
+        let human = "config human = { Average = 0.001; WordAverage = 0.002; \
+                     Variability = 1; Min = 0; Max = 0.01; };";
+        assert_eq!(compile_to_string(slow), slow);
+        assert_eq!(compile_to_string(human), human);
+        let r = run(
+            &format!(
+                "{} {} send slow \"abcde\"; $s = \"fg\"; send slow $s; \
+                 send human \"hi there\"; send \"!\";",
+                slow, human
+            ),
+            vec![],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"abcdefghi there!");
+        assert_eq!(
+            compile_to_string("send slow \"a\";"),
+            "send slow hex [61];"
+        );
+        // A member is read back on its own
+        let r = run(
+            &format!(
+                "{} $b = config slow.Bytes; if $b == 2 {{ send \"y\"; }} \
+                 $a = config human.Average; if $a == none {{ send \"n\"; }}",
+                slow
+            ),
+            vec![],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"yn");
+        // Sending paced with no setting is an error when it runs
+        let r = run("send human \"x\";", vec![]);
+        assert!(
+            format!("{:?}", r.result).contains("needs config human"),
+            "{:?}",
+            r.result
+        );
+        for (script, message) in [
+            ("config slow = { Bytes = 2; };", "needs Seconds"),
+            (
+                "config slow = { Bytes = 2; Seconds = 1; Size = 3; };",
+                "no member Size",
+            ),
+            (
+                "config slow = { Bytes = 2; Bytes = 3; Seconds = 1; };",
+                "twice",
+            ),
+            ("config slow = { Bytes = 0; Seconds = 1; };", "at least 1"),
+            (
+                "config slow = { Bytes = 2.5; Seconds = 1; };",
+                "whole number",
+            ),
+            (
+                "config slow = { Bytes = 2; Seconds = -1; };",
+                "isn't negative",
+            ),
+            (
+                "config human = { Average = 1; WordAverage = 1; \
+                 Variability = 0; Min = 0; Max = 1; };",
+                "more than 0",
+            ),
+            (
+                "config human = { Average = 1; WordAverage = 1; \
+                 Variability = 1; Min = 2; Max = 1; };",
+                "at least human.Min",
+            ),
+            ("config timeout = { Bytes = 1; };", "only slow and human"),
+            ("config slow = 1 0.5;", "in braces"),
+            ("$x = config slow;", "isn't a value"),
+            ("$x = config human.Speed;", "no setting"),
+            ("send fast \"x\";", "slow or human"),
+        ] {
+            let e = parse_error(script);
+            assert!(e.contains(message), "{}: {}", script, e);
+        }
+    }
+
+    #[test]
     fn test_bools_are_true_and_false() {
         // Settings that are on or off take true or false, not 1 or 0
-        for setting in ["log_user", "nocase", "continue_timer"] {
+        for setting in ["log_user", "anycase", "continue_timer"] {
             assert!(parse_error(&format!("config {} = 1;", setting))
                 .contains("true or false"));
             assert_eq!(
@@ -3245,13 +3488,13 @@ mod tests {
         }
         // and config gives them as bools
         let r = run(
-            "config nocase = true; $n = config nocase; if $n { send \"y\"; } \
+            "config anycase = true; $n = config anycase; if $n { send \"y\"; } \
              $t = call truncated($n); if !$t { send \"n\"; }",
             vec![],
         );
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, b"yn");
-        let r = run("$n = config nocase; if $n == 0 { }", vec![]);
+        let r = run("$n = config anycase; if $n == 0 { }", vec![]);
         assert!(format!("{:?}", r.result).contains("bool"), "{:?}", r.result);
         // A CRC's reflections are true or false, and its numbers numbers
         let crc = |refin: &str, width: &str| {

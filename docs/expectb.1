@@ -218,7 +218,9 @@ The default is 2000, as in
 .Xr expect 1 .
 A command that gives its own
 .Ic max
-keeps to that instead.
+keeps to that instead, and
+.Ic config match_max
+changes it as the script runs.
 .It Fl Fl max-match-memory Ns = Ns Ar size
 The most memory, in bytes, that the
 .Ic expect
@@ -679,6 +681,7 @@ command          ::= name [ ":" decl-type ] "=" source
                    | "break" [ item+ ] ";"
                    | ( call-expr | "memory" | unpack-expr ) ";"
                    | "config" config-name "=" config-value+ ";"
+                   | "config" config-name "=" "{" config-member* "}" ";"
                    | "crc" word "{" crc-param* "}"
                    | "exit" ( "success" | "failure" | number ) ";"
                    | "exit" "-" number ";"
@@ -686,9 +689,10 @@ command          ::= name [ ":" decl-type ] "=" source
                    | "expect" match-opt* expect-expr ";"
                    | ( "expect_before" | "expect_after" ) "{" extra-clause* "}"
                    | "if" item+ block [ else-part ]
-                   | "loop" "{" command* "}"
+                   | ( "loop" | "on_exit" ) "{" command* "}"
                    | "match" match-opt* "{" try-clause+ match-end* "}"
-                   | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send" | "sleep" ) item+ ";"
+                   | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send_log" | "send" | "sleep" ) item+ ";"
+                   | "send" word item+ ";"
                    | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
                    | xtce-name "=" item+ ";"
                    | xtce-name "=" "{" pack-entry* "}" ";"
@@ -709,7 +713,7 @@ source           ::= item+ ";"
                    | "loop" block
                    | "env" string ";"
                    | ( "expect_tty" | "expect_tty_secret" ) [ max-opt ] [ item+ ] ";"
-                   | "config" config-name ";"
+                   | "config" config-name [ "." word ] ";"
                    | "pattern" expect-expr ";"
                    | "pack" xtce-name [ "{" pack-entry* "}" ] ";"
                    | "{" pack-entry* "}" ";"
@@ -732,7 +736,7 @@ bracket-body     ::= [ item+ ( "," item+ )* [ "," ] ]
 crc-param        ::= word ( based-number | number | "true" | "false" ) ";"
 max-opt          ::= "max" ( number | "unbounded" )
                    | "max" "(" item+ ")"
-match-opt        ::= max-opt | "peek"
+match-opt        ::= max-opt | "peek" | word
                    | "within" number
                    | "within" "(" item+ ")"
 expect-expr      ::= quantified* [ ( "|" quantified* )+ ]
@@ -752,6 +756,8 @@ try-clause       ::= "try" bound-name expect-expr "{" command* "}"
 control-argument ::= [ "-" ] number
                    | word | string
                    | ( "hex" | "dec" | "bin" ) "[" digits* "]"
+config-member    ::= word "=" config-number ";"
+config-number    ::= [ "-" ] number
 config-name      ::= word | "timeout"
 config-value     ::= [ "-" ] number
                    | "none" | "true" | "false" | string
@@ -808,15 +814,25 @@ each number in its type's byte order; see
 A name whose value isn't bytes, such as one holding
 .Cm timeout ,
 is an error when the command runs.
+.It Ic send slow Ar value ;
+send it a few bytes at a time, with a pause between, as
+.Cm config slow
+says, as
 .Xr expect 1 Ns 's
 .Ic send Fl s
-and
-.Fl h ,
-which pace what is sent, have no counterpart yet; they are to come as
-.Ic send slow
-and
-.Ic send human ,
-taking a value of several elements once XTCE values give them.
+does with
+.Va send_slow .
+.It Ic send human Ar value ;
+send it like a person typing, as
+.Cm config human
+says, as
+.Xr expect 1 Ns 's
+.Ic send Fl h
+does with
+.Va send_human :
+each pause is drawn at random around an average, a longer one after a
+space.
+It is an error for either to run before its setting is made.
 .It Ic control io Ar type Ns Oo | Ns Ar type ... Oc Ar action Oo Ar arg ... Oc ;
 Do something particular to a kind of I/O object, which the
 .Ic send
@@ -867,7 +883,7 @@ pseudo-terminal.
 .El
 .Pp
 The other I/O types have no actions yet.
-.It Ic expect Oo Ic within Ar seconds Oc Oo Ic peek Oc Oo Ic max Ar bytes | Ic unbounded Oc Ar pattern ;
+.It Ic expect Oo Ic within Ar seconds Oc Oo Ic peek Oc Oo Ic anycase Oc Oo Ic max Ar bytes | Ic unbounded Oc Ar pattern ;
 Wait for input that matches
 .Ar pattern
 and consume it; see
@@ -888,6 +904,10 @@ as
 .Xr expect 1 Ns 's
 .Fl timeout
 is.
+.Ic anycase
+matches letters in either case, for this command alone, as
+.Cm config anycase
+does for every command.
 .Ic peek
 leaves what matched unconsumed, so the next command sees it again, as
 .Xr expect 1 Ns 's
@@ -1068,6 +1088,25 @@ with any other whole number failure; the status
 .Nm
 exits with is the system's for success or failure, not
 .Ar n .
+.It Ic on_exit No { Ar commands No }
+Give the commands to run when the script ends, as
+.Xr expect 1 Ns 's
+.Ic exit Fl onexit
+does: whether it runs to its end, leaves it with
+.Ic break ,
+exits, or fails.
+Running
+.Ic on_exit
+records them, in place of those an earlier
+.Ic on_exit
+recorded, and they run once.
+An
+.Ic exit
+among them gives the script's status; if the script failed, the failure
+stays its error.
+They run before
+.Fl Fl interact
+hands the I/O object over.
 .It Ic print Ar string ... ;
 Print the text strings on standard output, joined together.
 A lone
@@ -1161,27 +1200,134 @@ It starts as
 .Cm stdio
 starts it as
 .Cm false ;
-.It Cm nocase
+.It Cm anycase
 .Cm true
-to match upper case letters in the input as if they were lower case,
-as
+for letters to match in either case in every
+.Ic expect
+and
+.Ic match
+after it, a letter of the input matching the pattern's whether it is
+written in upper or lower case, so that
+.Ql \(dqPassword:\(dq
+matches
+.Ql PASSWORD: ,
+or
+.Cm false ;
+only the letters A to Z change case, however a pattern writes them, so
+.Ql hex [41]
+matches
+.Ql a
+too, but
+.Ql hex [5b] ,
+.Ql \&[ ,
+doesn't match
+.Ql { .
 .Xr expect 1 Ns 's
 .Fl nocase
-does, or
-.Cm false ;
-patterns are unaffected, so a pattern written in lower case matches
-either;
+does as much in one direction only, the input as if lower case.
+.Ic anycase
+among an
+.Ic expect
+or
+.Ic match
+command's options does it for that command alone;
 .It Cm log_file
-a file name, to append the conversation to that file, as
+a file name, to log the conversation to that file, as
 .Xr expect 1 Ns 's
 .Ic log_file
-does: what is read, and what
-.Ic print
-and
+does: what is read, while
+.Cm log_user
+shows it, and what
+.Ic print ,
 .Ic println
+and
+.Ic send_log
 print; or
 .Cm none
 to stop.
+.It Cm log_append
+.Cm true ,
+the default, for
+.Cm log_file
+to append to the file it opens, or
+.Cm false
+to empty it first, as
+.Xr expect 1 Ns 's
+.Ic log_file Fl noappend
+does; it applies to the next
+.Cm log_file
+that opens a file.
+.It Cm log_all
+.Cm true
+to log what is read even while
+.Cm log_user
+is off, as
+.Xr expect 1 Ns 's
+.Ic log_file Fl a
+does, or
+.Cm false ,
+the default.
+.It Cm match_max
+the most an
+.Ic expect
+or
+.Ic match
+that gives no
+.Ic max
+of its own keeps of what came, as a whole number of bytes, as
+.Xr expect 1 Ns 's
+.Ic match_max
+does, or
+.Cm none
+for no limit; it starts as
+.Fl Fl match-max
+gives it.
+Memory is sized before the run for the largest that any
+.Ic config match_max
+in the script sets.
+.It Cm slow
+how
+.Ic send slow
+paces what it sends, an aggregate set by its members as an XTCE
+aggregate is, as in
+.Li config slow = { Bytes = 10; Seconds = 0.5; }; :
+.Cm Bytes ,
+a whole number, the bytes sent at a time, and
+.Cm Seconds ,
+the pause between them.
+.It Cm human
+how
+.Ic send human
+paces what it sends, an aggregate in the same way, as in
+.Li config human = { Average = 0.1; WordAverage = 0.3; Variability = 1; Min = 0.05; Max = 2; }; :
+.Cm Average ,
+the average pause between characters, in seconds;
+.Cm WordAverage ,
+the average pause after a space;
+.Cm Variability ,
+how variable the pauses are, 0.1 very and 10 hardly at all;
+.Cm Min
+and
+.Cm Max ,
+the shortest and longest pause.
+These are
+.Xr expect 1 Ns 's
+.Va send_slow
+and
+.Va send_human ,
+with their elements named; the types are the XTCE aggregate types
+.Li SlowType
+and
+.Li HumanType
+of the document
+.Pa xtce/expectb.xtce
+in libexpectb's source, but no XTCE document is needed to set them.
+Every member must be given.
+A member is read back on its own, as
+.Li $a = config human.Average; ,
+which is
+.Cm none
+until the setting is made.
 .It Cm input_ber
 a bit error rate, the chance that any one bit is wrong, from 0, the
 default, for none, to 1, as
@@ -1249,6 +1395,15 @@ whatever the I/O object is, as
 .Ic send_tty
 does, so that it reaches the user whatever standard output is; if there
 is no terminal, on standard error.
+.It Ic send_log Ar text ... ;
+Like
+.Ic print ,
+but to the log file
+.Cm log_file
+names alone, as
+.Xr expect 1 Ns 's
+.Ic send_log
+does; with no log file, it writes nothing.
 .It Ic if Ar condition No { Ar commands No } Oo Ic else if No ... Oc Oo Ic else No { Ar commands No } Oc
 Execute the commands of the first condition that holds, or those of
 .Ic else .

@@ -957,7 +957,7 @@ does, without a
 .Cm continue
 takes the place of the pattern.
 The timeout starts again, unless
-.Li config continue_timer = 1;
+.Li config continue_timer = true;
 has been run, which keeps the time already used, as
 .Fl continue_timer
 does.
@@ -1101,28 +1101,39 @@ which starts as
 .Fl r
 gives it;
 .It Cm continue_timer
-1 for
+.Cm true
+for
 .Ic expect continue
 to keep the time the command it continues has already used, as
 .Xr expect 1 Ns 's
 .Ic exp_continue Fl continue_timer
-does, or 0, the default, to start the timeout again.
+does, or
+.Cm false ,
+the default, to start the timeout again.
 .It Cm log_user
-1 to copy everything read from the I/O object to standard output as it
+.Cm true
+to copy everything read from the I/O object to standard output as it
 arrives, so that the conversation can be seen, as
 .Xr expect 1 Ns 's
 .Ic log_user
-does, or 0 not to.
-It starts as 1;
+does, or
+.Cm false
+not to.
+It starts as
+.Cm true ;
 .Cm stdio
-starts it as 0;
+starts it as
+.Cm false ;
 .It Cm nocase
-1 to match upper case letters in the input as if they were lower case,
+.Cm true
+to match upper case letters in the input as if they were lower case,
 as
 .Xr expect 1 Ns 's
 .Fl nocase
-does, or 0; patterns are unaffected, so a pattern written in lower case
-matches either;
+does, or
+.Cm false ;
+patterns are unaffected, so a pattern written in lower case matches
+either;
 .It Cm log_file
 a file name, to append the conversation to that file, as
 .Xr expect 1 Ns 's
@@ -1208,9 +1219,13 @@ clause names, which
 keeps in
 .Va $expect_out(buffer) ;
 .Fn truncated name ,
-which gives 1 if the name's value lost its oldest bytes to a
+which gives
+.Cm true
+if the name's value lost its oldest bytes to a
 .Ic max ,
-and 0 if not;
+and
+.Cm false
+if not;
 .Fn timestamp
 and
 .Fn timestamp format ,
@@ -1239,7 +1254,15 @@ parameters:
 .Cm reflect_remainder
 and
 .Cm final_xor ,
-each given once; numbers may be written in hex, as
+each given once:
+.Cm reflect_data
+and
+.Cm reflect_remainder
+are
+.Cm true
+or
+.Cm false ,
+and the others numbers, which may be written in hex, as
 .Ql 0x1021 .
 It is called as a preset is.
 .It Ic memory ;

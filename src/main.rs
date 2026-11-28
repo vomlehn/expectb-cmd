@@ -355,7 +355,7 @@ fn parse_and_execute(
         timeout: timeout.map(Duration::from),
         verbose,
         // As in expect(1), whose log_user is 1 until a script says
-        // otherwise, the conversation is shown; "config log_user = 0;"
+        // otherwise, the conversation is shown; "config log_user = false;"
         // turns it off
         log_user: !stdio,
         match_max,
@@ -2047,7 +2047,7 @@ mod tests {
         // so; received passes it on
         let script = "$l = expect max 4 .*? \"z\"; $t = call truncated($l); \
             $r = call received($l); $u = call truncated($r); \
-            send $l; if $t == 1 { send hex [01]; } if $u == 1 { send hex [02]; }";
+            send $l; if $t { send hex [01]; } if $u { send hex [02]; }";
         let r = run(script, vec![Some(b"abcdefz")]);
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, b"defz\x01\x02");
@@ -2056,7 +2056,7 @@ mod tests {
         // A value that is copied keeps its mark, and one made anew loses it
         let script = "$l = expect max 2 .*? \"z\"; $c = $l; \
             $t = call truncated($c); $l = \"x\"; $u = call truncated($l); \
-            if $t == 1 { send hex [01]; } if $u == 0 { send hex [02]; }";
+            if $t { send hex [01]; } if !$u { send hex [02]; }";
         let r = run(script, vec![Some(b"abz")]);
         assert_eq!(r.output, vec![1, 2], "{:?}", r.result);
         assert!(compile("$t = call truncated(\"x\");").is_err());
@@ -2168,7 +2168,7 @@ mod tests {
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, vec![3]);
         let r = run(
-            "config nocase = 1; expect \"abc\"; send hex [01];",
+            "config nocase = true; expect \"abc\"; send hex [01];",
             vec![Some(b"ABC")],
         );
         assert!(r.result.is_ok(), "{:?}", r.result);
@@ -2500,8 +2500,8 @@ mod tests {
             "-m",
             "64",
             "-c",
-            "config log_user = 0; match { try($p) \"Password:\" { \
-             $t = call truncated($p); send $p; if $t == 0 { send \"!\"; } } }",
+            "config log_user = false; match { try($p) \"Password:\" { \
+             $t = call truncated($p); send $p; if !$t { send \"!\"; } } }",
             "file",
             input.to_str().unwrap(),
             output.to_str().unwrap(),
@@ -2526,8 +2526,8 @@ mod tests {
             "--mem-alloc=parsing-only",
             "--match-max=4",
             "-c",
-            "config log_user = 0; $k = expect .*? \"z\"; \
-             $t = call truncated($k); send $k; if $t == 1 { send \"!\"; } \
+            "config log_user = false; $k = expect .*? \"z\"; \
+             $t = call truncated($k); send $k; if $t { send \"!\"; } \
              match { try($_) .*? \"q\" { } eof($e) { $g = call received($e); send $g; } }",
             "file",
             input.to_str().unwrap(),
@@ -2566,7 +2566,7 @@ mod tests {
         let log = dir.join("log");
         std::fs::write(&input, "hello\nyes\nab\n").unwrap();
         let script = format!(
-            "config log_user = 0; config log_file = \"{}\"; \
+            "config log_user = false; config log_file = \"{}\"; \
              config log_file = none; \
              $a = \"he\"; $p = pattern $a \"llo\"; \
              expect_before {{ try($_) \"zz\" {{ send \"bad\"; }} }} \
@@ -2664,7 +2664,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("log");
         let script = format!(
-            "config log_user = 0; config log_file = \"{}\"; expect \"hi\"; \
+            "config log_user = false; config log_file = \"{}\"; expect \"hi\"; \
              config log_file = none; expect \"x\";",
             log.display()
         );
@@ -2726,10 +2726,9 @@ mod tests {
             "match { try($_) hex [01] { expect continue continue_timer; } }"
         )
         .is_err());
-        let script =
-            "$c = config continue_timer; if $c != 0 { send hex [ff]; } \
-            config continue_timer = 1; $c = config continue_timer; \
-            if $c == 1 { send hex [01]; } \
+        let script = "$c = config continue_timer; if $c { send hex [ff]; } \
+            config continue_timer = true; $c = config continue_timer; \
+            if $c { send hex [01]; } \
             match { try($_) \"ok\" { send hex [02]; } \
             otherwise { send hex [0d]; expect continue; } }";
         let r = run(script, vec![None, Some(b"ok")]);
@@ -2909,11 +2908,11 @@ mod tests {
         assert_eq!(
             compile_to_string(
                 "config timeout = 2.5; config timeout = none;\n\
-                 config max_retries = 7; config log_user = 0;\n\
+                 config max_retries = 7; config log_user = false;\n\
                  expect \"$ \" $;"
             ),
             "config timeout = 2.5; config timeout = none; \
-             config max_retries = 7; config log_user = 0; \
+             config max_retries = 7; config log_user = false; \
              expect hex [24 20] $;"
         );
         for bad in [
@@ -3231,6 +3230,40 @@ mod tests {
             vec![],
         );
         assert_eq!(r.output, b"aaaa");
+    }
+
+    #[test]
+    fn test_bools_are_true_and_false() {
+        // Settings that are on or off take true or false, not 1 or 0
+        for setting in ["log_user", "nocase", "continue_timer"] {
+            assert!(parse_error(&format!("config {} = 1;", setting))
+                .contains("true or false"));
+            assert_eq!(
+                compile_to_string(&format!("config {} = true;", setting)),
+                format!("config {} = true;", setting)
+            );
+        }
+        // and config gives them as bools
+        let r = run(
+            "config nocase = true; $n = config nocase; if $n { send \"y\"; } \
+             $t = call truncated($n); if !$t { send \"n\"; }",
+            vec![],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"yn");
+        let r = run("$n = config nocase; if $n == 0 { }", vec![]);
+        assert!(format!("{:?}", r.result).contains("bool"), "{:?}", r.result);
+        // A CRC's reflections are true or false, and its numbers numbers
+        let crc = |refin: &str, width: &str| {
+            format!(
+                "crc c {{ width {}; polynomial 0x1021; init 0xffff; \
+                 reflect_data {}; reflect_remainder false; final_xor 0; }}",
+                width, refin
+            )
+        };
+        assert!(compile(&crc("false", "16")).is_ok());
+        assert!(parse_error(&crc("0", "16")).contains("true or false"));
+        assert!(parse_error(&crc("false", "true")).contains("are numbers"));
     }
 
     #[test]

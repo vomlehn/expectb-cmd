@@ -1667,6 +1667,13 @@ as in
 is one of its fields, decoded by its type; it is an error for a value
 that isn't the container, such as
 .Cm timeout .
+Printed on its own, as in
+.Li println $reply; ,
+such a value shows its fields, as
+.Li EchoReply { Type: 0, Code: 0, ... } ;
+a value that isn't the container, such as
+.Cm timeout ,
+prints as any other.
 .It Li ${ Ns Ar container Ns Li }
 in a pattern matches the bytes of the container, which must have a fixed
 size: the bits the XTCE fixes, such as those of the values its
@@ -1712,6 +1719,28 @@ and
 .Li $v.Arr[2] ;
 to index the bytes of a binary field, write it in parentheses, as
 .Li ($v.Data)[0] .
+.Pp
+An array of numbers of one type, of a fixed size, is also a value whole,
+of a type such as
+.Li \&[u16be; 3] :
+.Li $a = ${/SC/Tlm/Arr};
+reads every element,
+.Li ${/SC/Tlm/Arr} = [3, 4, 5];
+sets every element from an array of as many, and a field of a container
+may be given one, as in
+.Li { Arr = $a; } .
+An aggregate is set whole by its members, in braces, as
+.Li ${/SC/Tlm/Att} = { x = 1; y = 2; };
+and, among a container's fields,
+.Li { Att = { x = 1; y = 2; }; } ,
+which are the same as setting
+.Li Att.x
+and
+.Li Att.y .
+An aggregate isn't otherwise a value, but printed on its own, as in
+.Li println ${/SC/Tlm/Att}; ,
+it shows its members, as
+.Li { x: 1, y: 2 } .
 .Pp
 The value a
 .Ic try

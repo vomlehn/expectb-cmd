@@ -669,7 +669,7 @@ command          ::= name "=" source
                    | "sleep" number ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
-                   | ( "timeout" | "eof" ) [ name ] block
+                   | ( "timeout" | "eof" ) [ bound-name ] block
 source           ::= value-piece+ ";"
                    | "expect" match-opt* expect-expr ";"
                    | "match" match-opt* "{" try-clause+ match-end* "}"
@@ -699,8 +699,9 @@ atom             ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
                    | "(" expect-expr ")"
 expect-byte      ::= digits [ ":" digits ]
                    | digits "-" digits
-match-end        ::= ( "timeout" | "eof" | "otherwise" ) [ name ] block
-try-clause       ::= "try" [ name "=" ] expect-expr "{" command* "}"
+match-end        ::= ( "timeout" | "eof" | "otherwise" ) [ bound-name ] block
+bound-name       ::= "(" name ")"
+try-clause       ::= "try" bound-name expect-expr "{" command* "}"
 print-piece      ::= string | name
                    | ( "hex" | "dec" | "bin" ) "[" digits* "]"
                    | "text" "(" value-piece+ ")"
@@ -864,7 +865,7 @@ keeps everything, however long.
 Each option may be given once, in any order, and all apply to
 .Ic match
 too.
-.It Ic match Oo Ar options Oc No { Ic try Ar pattern No { Ar commands No } ... Oo Ic timeout Oo Ar $name Oc No { Ar commands No } Oc Oo Ic eof Oo Ar $name Oc No { Ar commands No } Oc Oo Ic otherwise Oo Ar $name Oc No { Ar commands No } Oc }
+.It Ic match Oo Ar options Oc No { Ic try Ns \&( Ns Ar $name Ns \&) Ar pattern No { Ar commands No } ... Oo Ic timeout Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic eof Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic otherwise Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc }
 Wait for input that some
 .Ic try Ns 's
 pattern matches, then execute the commands of the first
@@ -895,7 +896,7 @@ is then
 .Cm default .
 These three come after the tries, each at most once, in any order.
 Each may name what the match took in, as
-.Li timeout $t { ... } ,
+.Li timeout($t) { ... } ,
 binding it for its commands as a value of the kind
 .Cm timeout ,
 .Cm eof
@@ -940,7 +941,7 @@ has been run, which keeps the time already used, as
 .Fl continue_timer
 does.
 Anywhere else it is a syntax error.
-.It Ic expect_before No { Oo Ic try Ar pattern No { Ar commands No } ... Oc Oo Ic timeout No { Ar commands No } Oc Oo Ic eof No { Ar commands No } Oc }
+.It Ic expect_before No { Oo Ic try Ns \&( Ns Ar $name Ns \&) Ar pattern No { Ar commands No } ... Oc Oo Ic timeout Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic eof Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc }
 Add the tries to every following
 .Ic expect
 and
@@ -1303,10 +1304,18 @@ a pattern, which the name can then be used for in other patterns, as
 uses a variable.
 .El
 .Pp
-A
+Every
 .Ic try
-can bind what it matched for its own commands, as
-.Li try $s = hex [10:f0] .{3} { ... } .
+binds what it matched to a name, in parentheses, for its own commands,
+as
+.Li try($s) hex [10:f0] .{3} { ... } ;
+a script that has no use for it writes
+.Li $_ ,
+as in
+.Li try($_) \(dqOK\(dq { ... } .
+The parentheses are always there, so a pattern after them may start with
+a group, as in
+.Li try($c) ( \(dqok\(dq | \(dqOK\(dq ) { ... } .
 .Pp
 An assigned
 .Ic expect
@@ -1494,7 +1503,7 @@ A
 .Ic {
 directly followed by a digit is a quantifier; with anything else after
 it, it starts a block, so
-.Ql try hex [01]{2} { ... }
+.Ql try($_) hex [01]{2} { ... }
 needs no space.
 .Pp
 Unlike
@@ -1536,7 +1545,7 @@ What a capture or an assigned command holds is the match itself, as
 .Xr expect 1 Ns 's
 .Va $expect_out(0,string) ,
 not what was skipped before it:
-.Ql try $p = \(dqPassword:\(dq
+.Ql try($p) \(dqPassword:\(dq
 captures
 .Ql Password: .
 Putting
@@ -1606,8 +1615,8 @@ looked at it.
 For example, given
 .Bd -literal -offset indent
 match {
-    try hex [01] { ... }
-    try hex [01 02 03] { ... }
+    try($_) hex [01] { ... }
+    try($_) hex [01 02 03] { ... }
 }
 .Ed
 .Pp
@@ -1710,10 +1719,10 @@ one starts with
 .Bd -literal -offset indent
 loop {
     match {
-        try "PING" {
+        try($_) "PING" {
             send "PONG\er\en";
         }
-        try "QUIT" {
+        try($_) "QUIT" {
             break;
         }
         otherwise {

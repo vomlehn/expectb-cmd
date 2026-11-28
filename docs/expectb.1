@@ -67,11 +67,12 @@ described in
 .Sx XTCE
 below, and every name and value is checked against the document when
 the script is parsed.
-Bit error injection is being added: a bit error rate, set with
+It also injects bit errors, at a bit error rate set with
 .Ic config
-separately for input and output, under which a datagram that would hold
-an error, judged by its whole size, is dropped, and bits of a stream are
-flipped.
+separately for input and output, as described under
+.Cm input_ber :
+a datagram that would hold an error, judged by its whole length, is
+dropped, and the bits of a stream are flipped.
 .Pp
 As with
 .Xr expect 1 ,
@@ -1181,7 +1182,35 @@ and
 print; or
 .Cm none
 to stop.
+.It Cm input_ber
+a bit error rate, the chance that any one bit is wrong, from 0, the
+default, for none, to 1, as
+.Li 1e-6 ,
+injected into what is read.
+On an I/O object that reads messages, such as a datagram socket, a
+message that would hold one or more errors, a chance of
+1 \- (1 \- rate)^bits for its whole length, is dropped, as a link that
+checks its frames would drop it; the length is the datagram's real one,
+which the read gives with it, even when the read is cut short.
+On a stream, each bit is flipped with that chance, before the bytes are
+matched or logged.
+.It Cm output_ber
+the same, for what is written: a message that would hold an error isn't
+sent, though the
+.Ic send
+succeeds, and the bits of a stream are flipped before they are sent.
+.It Cm ber_seed
+a whole number, up to 2^53, that seeds the random numbers the injected
+errors come from, so that a run can be repeated; unless it is set, they
+differ from run to run.
 .El
+.Pp
+Error injection suits protocols with no error detection or correction
+of their own to hide it: those on raw datagrams, or on streams over
+links that don't check their frames.
+A stream over TCP, or another protocol that detects and corrects
+errors, is very unlikely to see an error that gets through, so injecting
+one shows little of how the software copes with a real link.
 .Pp
 An unknown setting, or a value it can't take, is a syntax error.
 .Li $x = config Ar setting ;

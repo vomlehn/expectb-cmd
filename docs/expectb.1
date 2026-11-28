@@ -654,7 +654,7 @@ is a pattern, described under
 .\" BEGIN GENERATED SYNTAX: made from parser.lalrpop by "make grammar"; do not edit
 .Bd -literal
 program          ::= command*
-command          ::= name [ ":" type ] "=" source
+command          ::= name [ ":" decl-type ] "=" source
                    | name ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) item+ ";"
                    | "break" [ item+ ] ";"
                    | ( call-expr | "memory" | unpack-expr ) ";"
@@ -676,8 +676,10 @@ pack-entry       ::= word "=" item+ ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
                    | ( "timeout" | "eof" ) [ bound-name ] block
-type             ::= [ "/" ] word
+type             ::= word
                    | "[" type ";" number "]"
+decl-type        ::= type
+                   | "/" word ( "/" word )*
 source           ::= item+ ";"
                    | "expect" match-opt* expect-expr ";"
                    | "match" match-opt* "{" try-clause+ match-end* "}"
@@ -687,6 +689,7 @@ source           ::= item+ ";"
                    | "config" config-name ";"
                    | "pattern" expect-expr ";"
                    | "pack" xtce-name [ "{" pack-entry* "}" ] ";"
+                   | "{" pack-entry* "}" ";"
                    | unpack-expr ";"
 call-expr        ::= "call" word "(" call-args ")"
 call-arg         ::= item+
@@ -696,6 +699,7 @@ else-part        ::= "else" block
                    | "else" "if" item+ block [ else-part ]
 item             ::= string | name | "timeout" | "eof" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
                    | ( "hex" | "dec" | "bin" ) "[" digits* "]"
+                   | "." word
                    | "as" type
                    | [ "text" ] "(" item+ ")"
                    | "[" bracket-body "]"
@@ -1626,6 +1630,27 @@ or bytes; it is an error if the parameter has no value yet.
 sets the entries the block gives, by the names the container gives them,
 then packs the container from its parameters' current values, the XTCE
 filling in what it fixes, such as the values restriction criteria give.
+.It Li $ Ns Ar name Ns \&: Ar container No = { Ar field No = Ar value ; No ... } ;
+gives the name a value of the container's type, written by its absolute
+path without
+.Li ${ Ns No ... Ns Li } ,
+as in
+.Li $request: /ICMP/V4/EchoRequest = { SequenceNumber = 1; ... }; :
+the container packed from the fields the block gives, by the names the
+container gives them, and the current values of the others, the XTCE
+filling in what it fixes.
+Any other value given a name of a container's type, as in
+.Li $reply: /ICMP/V4/EchoReply = expect within 1 .{24}; ,
+is checked to be the container, or one that restricts it, and is
+.Cm nomatch ,
+with its bytes, if it isn't; no parameter's current value changes.
+Such a value is bytes, sent and matched as any other, and
+.Li $ Ns Ar name Ns \&. Ns Ar field ,
+as in
+.Li $reply.SequenceNumber ,
+is one of its fields, decoded by its type; it is an error for a value
+that isn't the container, such as
+.Cm timeout .
 .It Ic unpack Li ${ Ns Ar container Ns Li } Ar value ;
 unpacks the bytes as the container, or one that restricts it, setting the
 current value of every parameter it holds; bytes that don't decode end

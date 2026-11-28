@@ -2851,7 +2851,7 @@ mod tests {
         assert_eq!(
             compiled.warnings,
             vec![
-                "line 1: warning: $host overrides the variable given to \
+                "line 1: warning: $host changes the variable given to \
                   the script"
             ]
         );
@@ -3169,6 +3169,82 @@ mod tests {
         assert!(matches!(r, Ok(true)), "{:?}", r);
         assert_eq!(std::fs::read(&output).unwrap(), EXPRESSIONS.1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_assignment_updates() {
+        // An assignment updates the binding in scope, so a loop can count
+        let r = run(
+            "$i = 0; $l = loop { $i += 1; if $i == 3 { break $i; } } \
+             send $l as u8;",
+            vec![],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"\x03");
+        // and what an inner block sets is seen after it
+        let r = run("$x = \"a\"; if true { $x = \"b\"; } send $x;", vec![]);
+        assert_eq!(r.output, b"b");
+        // A type after : binds the name anew, until the block ends
+        let r = run(
+            "$x = \"a\"; if true { $x: bytes = \"b\"; send $x; } send $x;",
+            vec![],
+        );
+        assert_eq!(r.output, b"ba");
+        // A name declared with a type keeps it
+        let r = run("$n: u8 = 1; $n = 255; send $n;", vec![]);
+        assert_eq!(r.output, b"\xff");
+        let r = run("$n: u8 = 1; $n = 256;", vec![]);
+        assert!(format!("{:?}", r.result).contains("doesn't fit in a u8"));
+        assert!(parse_error("$n: u8 = 1; $n = \"a\";")
+            .contains("can't be given the type u8"));
+    }
+
+    #[test]
+    fn test_updated_sizes_settle() {
+        let app = |script: &str| {
+            super::expectb_app_from_args(vec![
+                "expectb",
+                "--mem-alloc=parsing-only",
+                "-c",
+                script,
+                "file",
+                "/dev/null",
+                "/dev/null",
+            ])
+        };
+        // The send is sized for the longest $x holds, though the
+        // assignment that widens it comes after it
+        let r =
+            app("$x = \"\"; $i = 0; loop { send $x; $x = \"abc\"; $i += 1; \
+             if $i == 2 { break; } }");
+        assert!(matches!(r, Ok(true)), "{:?}", r);
+        // A name a loop joins more to each time has no limit, so it can't
+        // keep to parsing-only
+        let r = app(
+            "$x = \"a\"; $i = 0; loop { $x = $x \"a\"; send $x; $i += 1; \
+             if $i == 2 { break; } }",
+        );
+        assert!(r.is_err(), "{:?}", r);
+        let r = run(
+            "$x = \"a\"; $i = 0; loop { $x = $x \"a\"; $i += 1; \
+             if $i == 3 { break; } } send $x;",
+            vec![],
+        );
+        assert_eq!(r.output, b"aaaa");
+    }
+
+    #[test]
+    fn test_typed_names_in_patterns() {
+        // A typed number, or an array, matches its bytes in its byte order
+        let r = run(
+            "$n: u16be = 0x1234; $a: [u8; 2] = [5, 6]; \
+             expect ^ $n $a; send \"ok\";",
+            vec![Some(b"\x12\x34\x05\x06")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"ok");
+        let r = run("$n: u16 = 1; expect $n;", vec![Some(b"\x00\x01")]);
+        assert!(format!("{:?}", r.result).contains("no byte order"));
     }
 
     #[test]

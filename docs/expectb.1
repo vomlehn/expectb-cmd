@@ -302,12 +302,15 @@ one that does.
 Parse the script and report any errors, but don't execute it or create
 the I/O object.
 .It Fl Fl overrides Ns = Ns Ar what
-What binding a name in a block inside one where it is already bound
-does, such as setting, inside an
-.Ic if ,
-a name set before it, or setting a name given with
-.Fl Fl var .
-The new binding overrides the old one until the block ends.
+What binding a name anew in a block inside one where it is already
+bound does, as a
+.Ic try ,
+a clause's name, or an assignment with a type, such as
+.Li $x: u8 = 1; ,
+does; the new binding overrides the old one until the block ends.
+It also says what setting a name given with
+.Fl Fl var
+does, which changes it.
 .Ar what
 is
 .Cm allow ,
@@ -358,7 +361,7 @@ set to the bytes of
 as if the script began by setting it, as
 .Li $ Ns Ar name Li = Qq Ar value ;
 does, but in a block around the script's own, so the script may set it
-again, overriding it; see
+again, changing it; see
 .Fl Fl overrides .
 .Ar name
 may be given with or without its
@@ -1275,8 +1278,16 @@ then letters, digits and
 as in
 .Li $reply .
 .Li $ Ns Ar name No = Ar source ;
-binds it from there to the end of the block it is in; an inner block's
-binding hides an outer one until that block ends.
+binds it from there to the end of the block it is in, or, if the name is
+already bound there or in a block around it, changes that binding's
+value, as
+.Xr expect 1
+sets a variable, so that a loop can count:
+.Li $i = 0; loop { $i += 1; ... } .
+A name given a type, as
+.Li $ Ns Ar name Ns \&: Ar type No = Ar source ; ,
+is bound anew, and an inner block's binding hides an outer one until
+that block ends.
 Using a name where it isn't bound is a syntax error.
 A name's value comes from:
 .Bl -tag -width Ds
@@ -1380,8 +1391,8 @@ keeps them all.
 A value copied from a truncated one, or joined from one, is truncated
 too.
 .Pp
-In a pattern, a name matches the bytes it holds exactly, or the pattern
-it holds.
+In a pattern, a name matches the bytes it holds exactly, a typed number's
+bytes in its byte order, or the pattern it holds.
 In
 .Ic print
 and the other print commands, a name prints its value in hex, as
@@ -1439,7 +1450,10 @@ An assignment with no type takes its value's: bytes stay bytes, and
 .Li $n = $seq + 1;
 is a
 .Cm u16be .
-Each assignment binds the name anew, so a type belongs to that binding.
+A name declared with a type keeps it: a value assigned to it later is
+given that type, as
+.Li $n: u8 = 1; $n = 255;
+does.
 .Pp
 Integers are written in decimal, after
 .Ql 0x
@@ -1551,11 +1565,9 @@ gives a value wherever an expression can be, as in
 .Li $x += 1;
 is
 .Li $x = $x + 1; ,
-binding
-.Li $x
-anew with the same type, as each of Rust's other assignment operators,
+and each of Rust's other assignment operators,
 .Li -= *= /= %= &= |= ^= <<= >>= ,
-does too.
+is the same.
 .Pp
 The errors of type that can be seen when the script is parsed, such as
 sending a number with no byte order, are found then.

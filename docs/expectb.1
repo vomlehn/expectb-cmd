@@ -2206,6 +2206,13 @@ whose first
 matches a later packet takes it, and the packets before it are lost, as
 .Xr expect 1
 loses what comes before the pattern that matches.
+A
+.Ic match
+with more than one
+.Ic try
+of a container, any of them without
+.Ql ^ ,
+is warned of when the script is parsed.
 .It Ic unpack Li ${ Ns Ar container Ns Li } Ar value ;
 unpacks the bytes as the container, or one that restricts it, setting the
 current value of every parameter it holds; bytes that don't decode end

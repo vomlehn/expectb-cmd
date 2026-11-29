@@ -15,7 +15,6 @@
 .Op Fl Fl match-max Ns = Ns Ar size
 .Op Fl Fl max-match-memory Ns = Ns Ar size
 .Op Fl Fl mem-alloc Ns = Ns Ar when
-.Op Fl Fl overrides Ns = Ns Ar what
 .Op Fl r Ar max-retries
 .Op Fl t Ar timeout
 .Op Fl Fl var Ar name Ns = Ns Ar value ...
@@ -162,8 +161,13 @@ in bytes, which may end in
 or
 .Ql M ,
 or
-.Cm none ,
-the default, for no limit.
+.Cm none
+for no limit; the default is 2000 bytes,
+.Xr expect 1 Ns 's
+.Ic match_max ,
+which limits its
+.Ic expect_user
+too.
 A statement that gives its own
 .Ic max
 keeps to that instead.
@@ -249,18 +253,26 @@ under
 .Sx MATCHING .
 .It Fl Fl mem-alloc Ns = Ns Ar when
 When memory may be allocated:
-.Cm any ,
-the default, at any time; or
 .Cm parsing-only ,
-only until the script starts running, so that it runs without pausing
-for the allocator.
+the default, only until the script starts running, so that it runs in
+memory known before it starts and without pausing for the allocator; or
+.Cm any ,
+at any time.
+The more restrictive choice is the default because
+.Nm
+is meant for places where memory is short: a script that needs memory
+while it runs is refused, saying which command needs it, and
+.Cm any
+runs it.
 Under
 .Cm parsing-only ,
 everything a run needs is allocated before its first command; if the
 I/O object or any command can't run without allocating, the script
 doesn't run, and
 .Nm
-names the I/O object and each such command, with its line.
+names the I/O object and each such command, with its line, and says to
+give each a limit or to run with
+.Fl Fl mem-alloc Ns = Ns Cm any .
 The run is then checked: a command that allocates anyway, through a
 bug, stops the script with an error naming it and its line.
 What the
@@ -324,24 +336,6 @@ one that does.
 .It Fl n , Fl Fl no-execute
 Parse the script and report any errors, but don't execute it or create
 the I/O object.
-.It Fl Fl overrides Ns = Ns Ar what
-What binding a name anew in a block inside one where it is already
-bound does, as a
-.Ic try ,
-a clause's name, or an assignment with a type, such as
-.Li $x: u8 = 1; ,
-does; the new binding overrides the old one until the block ends.
-It also says what setting a name given with
-.Fl Fl var
-does, which changes it.
-.Ar what
-is
-.Cm allow ,
-the default, to allow it without a word;
-.Cm warn ,
-to allow it with a warning on standard error; or
-.Cm error ,
-to make it an error, so the script doesn't run.
 .It Fl r Ar max-retries , Fl Fl max-retries Ns = Ns Ar max-retries
 Maximum number of reads a single
 .Ic expect
@@ -383,9 +377,9 @@ set to the bytes of
 .Ar value ,
 as if the script began by setting it, as
 .Li $ Ns Ar name Li = Qq Ar value ;
-does, but in a block around the script's own, so the script may set it
-again, changing it; see
-.Fl Fl overrides .
+does, but in a block around the script's own.
+It is read-only: a script that assigns to it, or binds its name again,
+is a syntax error, so the script uses the value it was given.
 .Ar name
 may be given with or without its
 .Ql $ .
@@ -1583,8 +1577,19 @@ sets a variable, so that a loop can count:
 .Li $i = 0; loop { $i += 1; ... } .
 A name given a type, as
 .Li $ Ns Ar name Ns \&: Ar type No = Ar source ; ,
-is bound anew, and an inner block's binding hides an outer one until
-that block ends.
+is bound anew.
+In a block inside one where the name is bound, that hides the outer
+binding until the block ends; the type shows that it may.
+Nothing else binds a name anew where it is already bound, so these are
+syntax errors, each saying to use another name:
+binding a name a second time in the same block, with a type or not, or
+as a
+.Ic pattern ;
+a
+.Ic try Ns 's
+name, or a clause's, that would hide a name bound outside it;
+and binding again, or assigning to, a variable given with
+.Fl Fl var .
 Using a name where it isn't bound is a syntax error.
 A name's value comes from:
 .Bl -tag -width Ds
@@ -1649,6 +1654,12 @@ a script that has no use for it writes
 .Li $_ ,
 as in
 .Li try($_) \(dqOK\(dq { ... } .
+.Li $_
+discards what is bound to it: it is never bound, so it may be written in
+any number of
+.Ic try Ns s
+and clauses, even inside one another, and reading it is a syntax
+error.
 The parentheses are always there, so a pattern after them may start with
 a group, as in
 .Li try($c) ( \(dqok\(dq | \(dqOK\(dq ) { ... } .
@@ -1706,9 +1717,9 @@ and
 read
 .Pa /dev/tty ,
 and fail if there is none.
-A line may be any length, unless
+A line may be at most 2000 bytes, unless
 .Fl Fl expect-tty-max
-limits it; a longer one is an error, not truncated.
+sets another limit, or none; a longer one is an error, not truncated.
 .Ic max Ar bytes
 or
 .Ic max unbounded ,

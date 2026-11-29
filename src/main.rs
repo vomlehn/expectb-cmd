@@ -19,7 +19,7 @@ use nix::sys::time::TimeSpec;
 use libexpectb::alloc::MemAlloc;
 use libexpectb::budget::Budget;
 use libexpectb::parse::{
-    compile_with_options, CompileError, CompileOptions, Compiled, Overrides,
+    compile_with_options, CompileError, CompileOptions, Compiled,
 };
 use libexpectb::parser_error;
 use libexpectb::value::Value;
@@ -94,12 +94,6 @@ pub enum ExpectbAppError {
     // --mem-alloc=parsing-only, found with -n
     #[error("{0}")]
     WouldAllocate(String),
-
-    #[error(
-        "Invalid --overrides value \"{0}\", must be \"allow\", \"warn\" \
-         or \"error\""
-    )]
-    InvalidOverrides(String),
 
     // The script's matching commands need more memory than allowed
     #[error("{0}")]
@@ -314,10 +308,7 @@ fn parse_and_execute(
     let variables = parse_vars(app.values_of("VAR"))?;
     let expect_tty_max = parse_expect_tty_max(app.value_of("EXPECTTTYMAX"))?;
     let match_max = parse_match_max(app.value_of("MATCHMAX"))?;
-    let options = CompileOptions {
-        max_match_memory,
-        overrides: parse_overrides(app.value_of("OVERRIDES"))?,
-    };
+    let options = CompileOptions { max_match_memory };
     let codec = read_xtce(app)?.map(|doc| doc.codec());
     let compiled = libexpectb::parse::compile_with_xtce(
         input,
@@ -473,15 +464,16 @@ fn read_xtce(
 ///
 /// # Returns
 ///
-/// When memory may be allocated; at any time if no value is given.
+/// When memory may be allocated; only until the script runs if no value
+/// is given.
 ///
 /// # Errors
 ///
 /// Returns `InvalidMemAlloc` for a value that isn't one.
 fn parse_mem_alloc(value: Option<&str>) -> Result<MemAlloc, ExpectbAppError> {
     match value {
-        None | Some("any") => Ok(MemAlloc::Any),
-        Some("parsing-only") => Ok(MemAlloc::ParsingOnly),
+        Some("any") => Ok(MemAlloc::Any),
+        None | Some("parsing-only") => Ok(MemAlloc::ParsingOnly),
         Some(other) => Err(ExpectbAppError::InvalidMemAlloc(other.to_string())),
     }
 }
@@ -506,7 +498,8 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .long("no-execute"))
         .arg(Arg::with_name("EXPECTTTYMAX")
              .help("Longest line expect_tty and expect_tty_secret take (bytes, \
-                 may end in K or M, or \"none\", the default, for no limit)")
+                 may end in K or M, 2000 by default, or \"none\" for no \
+                 limit)")
              .value_name("expect-tty-max")
              .takes_value(true)
              .long("expect-tty-max"))
@@ -593,18 +586,11 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .number_of_values(1)
              .long("var"))
         .arg(Arg::with_name("MEMALLOC")
-             .help("When memory may be allocated: \"any\", the default, or \
-                 \"parsing-only\", only until the script starts running")
+             .help("When memory may be allocated: \"parsing-only\", the \
+                 default, only until the script starts running, or \"any\"")
              .value_name("when")
              .takes_value(true)
              .long("mem-alloc"))
-        .arg(Arg::with_name("OVERRIDES")
-             .help("What binding a name in a block inside one where it is \
-                 already bound, as a --var is, does: \"allow\", the \
-                 default, \"warn\" or \"error\"")
-             .value_name("overrides")
-             .takes_value(true)
-             .long("overrides"))
         .get_matches_from(args);
     set_debug(app.is_present("DEBUG"));
     libexpectb::debug!("Command line {:?}", args);
@@ -677,7 +663,7 @@ fn parse_max_match_memory(
 }
 
 /// Parse the --expect-tty-max value: a number of bytes, which may end in K
-/// or M, or "none" for no limit, the default.
+/// or M, or "none" for no limit; 2000 if not given.
 ///
 /// # Arguments
 ///
@@ -695,7 +681,8 @@ fn parse_expect_tty_max(
     value: Option<&str>,
 ) -> Result<Option<usize>, ExpectbAppError> {
     match value {
-        None | Some("none") => Ok(None),
+        None => Ok(Some(libexpectb::DEFAULT_EXPECT_TTY_MAX)),
+        Some("none") => Ok(None),
         Some(value) => match parse_max_match_memory(Some(value)) {
             Ok(Some(n)) if n > 0 => Ok(Some(n as usize)),
             _ => Err(ExpectbAppError::InvalidExpectTtyMax(value.to_string())),
@@ -888,30 +875,6 @@ fn parse_vars<'a>(
         }
     }
     Ok(variables)
-}
-
-/// Parse the --overrides value.
-///
-/// # Arguments
-///
-/// * `value` - The value given, if any
-///
-/// # Returns
-///
-/// What overriding a name does; allowing it if no value is given.
-///
-/// # Errors
-///
-/// Returns `InvalidOverrides` for a value that isn't one.
-fn parse_overrides(value: Option<&str>) -> Result<Overrides, ExpectbAppError> {
-    match value {
-        None | Some("allow") => Ok(Overrides::Allow),
-        Some("warn") => Ok(Overrides::Warn),
-        Some("error") => Ok(Overrides::Error),
-        Some(other) => {
-            Err(ExpectbAppError::InvalidOverrides(other.to_string()))
-        }
-    }
 }
 
 // This parses off the I/O type and an associated specifiers
@@ -2106,6 +2069,9 @@ mod tests {
             max_retries: Some(3),
             timeout: None,
             log_user: false,
+            // MockIo keeps what is written in a Vec, which grows, so the
+            // tests allow allocation
+            mem_alloc: libexpectb::alloc::MemAlloc::Any,
             ..libexpectb::RunOptions::default()
         };
         let mut expectb = Expectb::new(Box::new(io), cmds, &options).unwrap();
@@ -2283,13 +2249,15 @@ mod tests {
         );
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, vec![1]);
-        // A pattern is reused until the name is bound again
+        // A pattern is reused; another one needs another name, as binding
+        // a name twice in a block is an error
         let r = run(
-            "$p = pattern \"a\"; expect $p; $p = pattern \"b\"; expect $p; \
-             send hex [01];",
-            vec![Some(b"ab")],
+            "$p = pattern \"a\"; expect $p; expect $p; $q = pattern \"b\"; \
+             expect $q; send hex [01];",
+            vec![Some(b"aab")],
         );
         assert_eq!(r.output, vec![1]);
+        assert!(compile("$p = pattern \"a\"; $p = pattern \"b\";").is_err());
     }
 
     #[test]
@@ -3102,7 +3070,7 @@ mod tests {
             "$c = call crc16_ibm_3740($b, be);",
             "$v = loop { break $w; }",
             "$p = pattern ( hex [61] | hex [62] ) $;",
-            "match { try($s) hex [01] {} }",
+            "match { try($m) hex [01] {} }",
         ] {
             let cmds = compile_to_string_unresolved(script);
             assert!(!cmds.is_empty(), "{}", script);
@@ -3231,18 +3199,9 @@ mod tests {
 
     #[test]
     fn test_vars() {
-        // --var gives the script variables, which it may override
+        // --var gives the script variables, which it may read, not change
         let app = super::parse_cmdline(&[
-            "expectb",
-            "--var",
-            "host=h1",
-            "--var",
-            "$n=a=b",
-            "--overrides",
-            "warn",
-            "-c",
-            "",
-            "stdio",
+            "expectb", "--var", "host=h1", "--var", "$n=a=b", "-c", "", "stdio",
         ]);
         let variables = super::parse_vars(app.values_of("VAR")).unwrap();
         assert_eq!(
@@ -3252,33 +3211,24 @@ mod tests {
                 ("$n", Value::Bytes(b"a=b".to_vec())),
             ]
         );
-        let options = CompileOptions {
-            overrides: super::parse_overrides(app.value_of("OVERRIDES"))
-                .unwrap(),
-            ..CompileOptions::default()
-        };
-        let compiled = super::compile_script(
-            "send $host $n; $host = \"h2\";",
-            &options,
-            &variables,
-        )
-        .unwrap();
-        assert_eq!(
-            compiled.warnings,
-            vec![
-                "line 1: warning: $host changes the variable given to \
-                  the script"
-            ]
-        );
+        let options = CompileOptions::default();
+        let compiled =
+            super::compile_script("send $host $n;", &options, &variables)
+                .unwrap();
+        assert!(compiled.warnings.is_empty());
         let r = run_cmds(compiled.cmds, vec![]);
         assert_eq!(r.output, b"h1a=b");
+        let e = super::compile_script("$host = \"h2\";", &options, &variables)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(e.contains("$host is a variable given"), "{}", e);
 
         assert!(super::parse_vars(
             super::parse_cmdline(&["expectb", "--var", "x", "-c", "", "s"])
                 .values_of("VAR")
         )
         .is_err());
-        assert!(super::parse_overrides(Some("maybe")).is_err());
         let bad = [("1x", Value::NoneValue)];
         assert!(super::compile_script("", &options, &bad).is_err());
 

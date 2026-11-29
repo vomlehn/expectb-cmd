@@ -48,9 +48,10 @@ fn expect_tty_max_limits_a_line() {
 #[test]
 fn unbounded_expect_tty_has_no_limit() {
     // unbounded overrides --expect-tty-max, for expect_tty and
-    // expect_tty_secret alike
+    // expect_tty_secret alike; the line then has no longest length, so
+    // memory must be allowed to be allocated while the script runs
     let mut terminal = run(
-        &["--expect-tty-max=4"],
+        &["--expect-tty-max=4", "--mem-alloc=any"],
         "$a = expect_tty max unbounded \"name: \"; \
          $b = expect_tty_secret max unbounded \"secret: \"; \
          send_tty \"<\" text($a) \",\" text($b) \">\";",
@@ -77,8 +78,19 @@ fn expect_tty_runs_without_allocating() {
     terminal.type_line("hunter2");
     terminal.wait_for("<hunter2!>");
     assert_eq!(terminal.finish(), 0, "{}", terminal.transcript());
-    // Without it, the line has no longest length
+    // By default, a line is at most 2000 bytes, and memory is allocated
+    // only until the script runs
     let mut terminal =
-        run(&["--mem-alloc=parsing-only"], "$p = expect_tty \"name: \";");
+        run(&[], "$p = expect_tty \"name: \"; send_tty text($p);");
+    terminal.wait_for("name: ");
+    terminal.type_line("alice");
+    terminal.wait_for("alice");
+    assert_eq!(terminal.finish(), 0, "{}", terminal.transcript());
+    // With no limit on the line, it has no longest length, so the script
+    // is refused before it runs
+    let mut terminal = run(
+        &["--expect-tty-max=none", "--mem-alloc=parsing-only"],
+        "$p = expect_tty \"name: \";",
+    );
     assert_ne!(terminal.finish(), 0, "{}", terminal.transcript());
 }

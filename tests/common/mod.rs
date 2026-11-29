@@ -43,7 +43,7 @@ pub fn runners() -> PathBuf {
 ///
 /// The path.
 pub fn expectb() -> &'static str {
-    env!("CARGO_BIN_EXE_expectb-all")
+    env!("CARGO_BIN_EXE_expectb")
 }
 
 /// A directory of a test's own, removed when the test ends.

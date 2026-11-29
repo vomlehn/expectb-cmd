@@ -720,6 +720,8 @@ pack-entry       ::= word "=" item+ ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
                    | ( "timeout" | "eof" | "overrun" ) [ bound-name ] block
+as-type          ::= word | xtce-type-path
+                   | "[" type ";" number "]"
 type             ::= word
                    | "[" type ";" number "]"
 decl-type        ::= [ "/" ] word ( "/" word )*
@@ -744,7 +746,7 @@ else-part        ::= "else" block
 item             ::= string | name | "timeout" | "eof" | "overrun" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
                    | ( "hex" | "dec" | "bin" ) "[" digits* "]"
                    | "." word
-                   | "as" type
+                   | "as" as-type
                    | [ "text" ] "(" item+ ")"
                    | "[" bracket-body "]"
 bracket-body     ::= [ item+ ( "," item+ )* [ "," ] ]
@@ -787,6 +789,7 @@ based-number     ::= "0x" followed by hex digits, or "0b" by binary ones, with _
 word             ::= letter or _ followed by letters, digits and _
 name             ::= "$" followed by a letter or _, then letters, digits and _
 xtce-name        ::= "${" followed by an XTCE path, then "}", on one line
+xtce-type-path   ::= "/" word ( "/" word )*, with no spaces, after "as"
 comment          ::= "#" to end of line
 .Ed
 .\" END GENERATED SYNTAX
@@ -1869,7 +1872,12 @@ The errors of type that can be seen when the script is parsed, such as
 sending a number with no byte order, are found then.
 Every value's room is known when the script is parsed, so working out an
 expression allocates nothing.
-Types from an XTCE document aren't supported yet.
+An XTCE parameter type may follow the
+.Ql \&:
+or
+.Ic as
+too; see
+.Sx XTCE .
 .Ss XTCE
 A script run with an XTCE document, given with
 .Fl x ,
@@ -1928,6 +1936,36 @@ such a value shows its fields, as
 a value that isn't the container, such as
 .Cm timeout ,
 prints as any other.
+.It Li $ Ns Ar name Ns \&: Ar type No = Ar value ;
+gives the name a value of an XTCE parameter type, written by its path
+without
+.Li ${ Ns No ... Ns Li } ,
+as in
+.Li $c: /SC/Tlm/CountType = 42; ,
+held as a parameter of the type is: a built-in number type, such as
+.Cm u16be ,
+bytes, or an array of numbers.
+Every value given the name, then or later, is checked to be one of the
+type, as setting a parameter of it is: within its valid range, one of an
+enumeration's values, or no longer than a string or binary value of it
+may be; a constant that isn't is a syntax error, and another an error
+when it is given.
+The value is sent, and joined, as the type encodes it.
+.Li $x as Ar type ,
+as in
+.Li $t = $c as /SC/Tlm/TempType; ,
+converts to the type a parameter type is held as, checking the result in
+the same way; after
+.Ic as ,
+a path starts with
+.Ql / ,
+or is a single name, relative to the enclosing
+.Ic space_system ,
+so that
+.Li $x as /SC/T / 2
+divides what it converts.
+An aggregate type isn't a value a name can hold, and a calibrated type is
+refused, as for a parameter.
 .It Li ${ Ns Ar container Ns Li }
 in a pattern matches the bytes of the container, which must have a fixed
 size: the bits the XTCE fixes, such as those of the values its

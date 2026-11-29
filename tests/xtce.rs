@@ -123,3 +123,34 @@ fn xtce_split_across_documents() {
         assert!(stderr.contains("/SC/Count"), "{}", stderr);
     }
 }
+
+#[test]
+fn test_bad_packet_under_parsing_only() {
+    // A packet whose CRC is wrong is nomatch, and handling it may
+    // allocate, as the codec's error does, which the default
+    // --mem-alloc=parsing-only allows, and -v reports apart
+    let packets = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../libexpectb/xtce/packets.xtce")
+        .to_string_lossy()
+        .into_owned();
+    let script = "config log_user = false; \
+                  $b: /S/Checked = expect within 1; \
+                  if $b == nomatch { println \"nomatch\"; }";
+    let out = run(
+        &[
+            "-v",
+            "-x",
+            &packets,
+            "-c",
+            script,
+            "pipe",
+            "printf",
+            "\\000\\003\\000\\004\\022\\064\\000\\000",
+        ],
+        b"",
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}", stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "nomatch\n");
+    assert!(stderr.contains("handling errors"), "{}", stderr);
+}

@@ -16,6 +16,7 @@
 .Op Fl Fl max-match-memory Ns = Ns Ar size
 .Op Fl Fl mem-alloc Ns = Ns Ar when
 .Op Fl Fl recursion Ns = Ns Ar what
+.Op Fl Fl stack-check Ns = Ns Ar bool
 .Op Fl r Ar max-retries
 .Op Fl t Ar timeout
 .Op Fl Fl var Ar name Ns = Ns Ar value ...
@@ -277,6 +278,16 @@ give each a limit or to run with
 .Fl Fl mem-alloc Ns = Ns Cm any .
 The run is then checked: a command that allocates anyway, through a
 bug, stops the script with an error naming it and its line.
+Handling an error may allocate, as for a message saying what went wrong,
+and isn't counted, though nothing in
+.Nm
+does so but the XTCE codec:
+a packet that matches a container's pattern but doesn't decode, such as
+one whose CRC is wrong, is
+.Cm nomatch
+and the run goes on.
+.Fl v
+reports what handling errors allocated apart from the rest.
 What the
 .Fl v
 and
@@ -365,6 +376,19 @@ The default is
 .Cm none ,
 as in
 .Xr expect 1 .
+.It Fl Fl stack-check Ns = Ns Ar bool
+Whether each call of a procedure first checks that the stack of the
+thread running the script has room for it:
+.Cm true ,
+the default, so that calls nested too deep fail with an error naming
+the call and its line, or
+.Cm false ,
+which leaves the check out, and with it the cost of measuring the stack
+at each call.
+Without it, calls still nest at most 1000 deep, but a script whose calls
+nest deeper than the stack has room for overflows it, which ends
+.Nm
+at once, with no error.
 .It Fl t Ar timeout , Fl Fl timeout Ns = Ns Ar timeout
 Maximum number of seconds a single
 .Ic expect
@@ -1705,8 +1729,9 @@ unless
 allows it; then each call saves the procedure's names, and puts them
 back when it returns.
 Calls nest at most 1000 deep, as Tcl's do, or less if the stack of the
-thread running the script would otherwise run out; a call deeper fails,
-as a failed
+thread running the script would otherwise run out, unless
+.Fl Fl stack-check Ns = Ns Cm false
+leaves that check out; a call deeper fails, as a failed
 .Ic expect
 does.
 .It Ic return Oo Ar value Oc ;

@@ -95,6 +95,10 @@ pub enum ExpectbAppError {
          or \"allow\""
     )]
     InvalidRecursion(String),
+    #[error(
+        "Invalid --stack-check value \"{0}\", must be \"true\" or \"false\""
+    )]
+    InvalidStackCheck(String),
 
     // Something in the script would allocate while it runs, under
     // --mem-alloc=parsing-only, found with -n
@@ -343,6 +347,7 @@ fn parse_and_execute(
     }
 
     let mem_alloc = parse_mem_alloc(app.value_of("MEMALLOC"))?;
+    let stack_check = parse_stack_check(app.value_of("STACKCHECK"))?;
     if app.is_present("NOEXECUTE") {
         // The I/O object isn't made, so only the commands are checked
         if mem_alloc == MemAlloc::ParsingOnly {
@@ -383,6 +388,7 @@ fn parse_and_execute(
         expect_tty_max,
         mem_alloc,
         check_allocation: true,
+        stack_check,
     };
     let mut expectb = Expectb::new(io, cmds, &options)
         .map_err(ExpectbAppError::ExecutionFailed)?;
@@ -485,6 +491,30 @@ fn parse_recursion(value: Option<&str>) -> Result<Recursion, ExpectbAppError> {
         Some("allow") => Ok(Recursion::Allow),
         Some(other) => {
             Err(ExpectbAppError::InvalidRecursion(other.to_string()))
+        }
+    }
+}
+
+/// Parse the --stack-check value.
+///
+/// # Arguments
+///
+/// * `value` - The value given, if any
+///
+/// # Returns
+///
+/// True to check each call's room on the stack, as when no value is
+/// given.
+///
+/// # Errors
+///
+/// Returns `InvalidStackCheck` for a value that isn't true or false.
+fn parse_stack_check(value: Option<&str>) -> Result<bool, ExpectbAppError> {
+    match value {
+        None | Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        Some(other) => {
+            Err(ExpectbAppError::InvalidStackCheck(other.to_string()))
         }
     }
 }
@@ -630,6 +660,13 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .value_name("what")
              .takes_value(true)
              .long("recursion"))
+        .arg(Arg::with_name("STACKCHECK")
+             .help("Whether each call of a procedure checks that the \
+                 thread's stack has room for it: \"true\", the default, or \
+                 \"false\"")
+             .value_name("bool")
+             .takes_value(true)
+             .long("stack-check"))
         .get_matches_from(args);
     set_debug(app.is_present("DEBUG"));
     libexpectb::debug!("Command line {:?}", args);
@@ -1616,8 +1653,7 @@ mod tests {
     // Compile input and return the commands as a string
     fn compile_to_string_unresolved(input: &str) -> String {
         // Bind every name the snippets use first, so that they resolve
-        let prefix =
-            "$y = 0x[00]; $a = 0x[00]; $s = 0x[00]; $t = 0x[00]; \
+        let prefix = "$y = 0x[00]; $a = 0x[00]; $s = 0x[00]; $t = 0x[00]; \
             $b = 0x[00]; $w = 0x[00]; ";
         let cmds = compile(&format!("{}{}", prefix, input))
             .unwrap_or_else(|e| panic!("{}: {}", input, e));
@@ -3030,15 +3066,24 @@ mod tests {
         let r = run_cmds(allowed.cmds, vec![]);
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, 3_628_800u32.to_be_bytes());
-        // Calls nest at most procs::MAX_DEPTH deep
+        // Calls nest at most procs::MAX_DEPTH deep, or as deep as the
+        // thread's stack has room for, whichever comes first: in a debug
+        // build, on a test's thread, the stack does
         let endless = "fn f($n: u32be) { call f($n + 1); } call f(0);";
         let compiled =
             super::compile_script(endless, &options(Recursion::Allow), &[])
                 .unwrap();
         let r = run_cmds(compiled.cmds, vec![]);
         let e = r.result.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(e.contains("deeper than 1000"), "{}", e);
+        assert!(
+            e.contains("deeper than 1000") || e.contains("--stack-check=false"),
+            "{}",
+            e
+        );
         assert!(super::parse_recursion(Some("maybe")).is_err());
+        assert_eq!(super::parse_stack_check(None).ok(), Some(true));
+        assert_eq!(super::parse_stack_check(Some("false")).ok(), Some(false));
+        assert!(super::parse_stack_check(Some("0")).is_err());
     }
 
     #[test]
@@ -3352,13 +3397,11 @@ mod tests {
         assert_eq!(r.output, vec![0x0d, 0x0d, 2]);
         assert!(compile("expect continue;").is_err());
         // expect(1)'s spelling isn't expectb's, and it isn't a value
+        assert!(compile("match { try($_) 0x[01] { exp_continue; } }").is_err());
         assert!(
-            compile("match { try($_) 0x[01] { exp_continue; } }").is_err()
+            compile("match { try($_) 0x[01] { $x = expect continue; } }")
+                .is_err()
         );
-        assert!(compile(
-            "match { try($_) 0x[01] { $x = expect continue; } }"
-        )
-        .is_err());
         assert!(compile("loop { expect continue; }").is_err());
         assert!(compile(
             "match { try($_) 0x[01] { loop { expect continue; } } }"
@@ -3692,8 +3735,7 @@ mod tests {
     #[test]
     fn test_execute_match_consumes_input() {
         // The match consumes 01, leaving 02 for the expect
-        let script =
-            "match { try($_) 0x[01] { send 0x[aa]; } } expect 0x[02];";
+        let script = "match { try($_) 0x[01] { send 0x[aa]; } } expect 0x[02];";
         let r = run(script, vec![Some(&[1, 2])]);
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, vec![0xaa]);
@@ -3916,10 +3958,7 @@ mod tests {
         );
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, b"abcdefghi there!");
-        assert_eq!(
-            compile_to_string("send slow \"a\";"),
-            "send slow 0x[61];"
-        );
+        assert_eq!(compile_to_string("send slow \"a\";"), "send slow 0x[61];");
         // A member is read back on its own
         let r = run(
             &format!(

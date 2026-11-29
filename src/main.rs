@@ -1997,19 +1997,19 @@ mod tests {
     use libexpectb::parse::CompileOptions;
     use libexpectb::value::Value;
     use libexpectb::{Ending, Expectb, ExpectbExecutorError};
-    use std::cell::RefCell;
     use std::collections::VecDeque;
-    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     // I/O object that returns scripted input and records output. Each read
     // returns the next chunk of input, with None meaning the read timed out.
     struct MockIo {
         input: VecDeque<Option<Vec<u8>>>,
-        output: Rc<RefCell<Vec<u8>>>,
-        reads: Rc<RefCell<usize>>,
+        output: Arc<Mutex<Vec<u8>>>,
+        reads: Arc<Mutex<usize>>,
         // The timeout each read was given
-        timeouts: Rc<RefCell<Vec<Option<Duration>>>>,
+        timeouts: Arc<Mutex<Vec<Option<Duration>>>>,
     }
 
     impl Input for MockIo {
@@ -2020,8 +2020,8 @@ mod tests {
             buf: &mut [u8],
             timeout: Option<Duration>,
         ) -> Result<Option<usize>, ExpectbExecutorError> {
-            *self.reads.borrow_mut() += 1;
-            self.timeouts.borrow_mut().push(timeout);
+            *self.reads.lock().unwrap() += 1;
+            self.timeouts.lock().unwrap().push(timeout);
             match self.input.pop_front() {
                 None => Ok(Some(0)),    // End of input
                 Some(None) => Ok(None), // Timeout
@@ -2035,7 +2035,7 @@ mod tests {
 
     impl Output for MockIo {
         fn write(&mut self, buf: &[u8]) -> Result<usize, ExpectbExecutorError> {
-            self.output.borrow_mut().extend_from_slice(buf);
+            self.output.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
         }
     }
@@ -2056,9 +2056,9 @@ mod tests {
 
     // Execute compiled commands with the given input chunks
     fn run_cmds(cmds: Cmds, input: Vec<Option<&[u8]>>) -> RunResult {
-        let output = Rc::new(RefCell::new(Vec::<u8>::new()));
-        let reads = Rc::new(RefCell::new(0));
-        let timeouts = Rc::new(RefCell::new(Vec::new()));
+        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let reads = Arc::new(Mutex::new(0));
+        let timeouts = Arc::new(Mutex::new(Vec::new()));
         let io = MockIo {
             input: input.into_iter().map(|c| c.map(|c| c.to_vec())).collect(),
             output: output.clone(),
@@ -2076,9 +2076,9 @@ mod tests {
         };
         let mut expectb = Expectb::new(Box::new(io), cmds, &options).unwrap();
         let result = expectb.execute();
-        let output = output.borrow().clone();
-        let reads = *reads.borrow();
-        let timeouts = timeouts.borrow().clone();
+        let output = output.lock().unwrap().clone();
+        let reads = *reads.lock().unwrap();
+        let timeouts = timeouts.lock().unwrap().clone();
         RunResult {
             result,
             output,

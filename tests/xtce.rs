@@ -126,9 +126,9 @@ fn xtce_split_across_documents() {
 
 #[test]
 fn test_bad_packet_under_parsing_only() {
-    // A packet whose CRC is wrong is nomatch, and handling it may
-    // allocate, as the codec's error does, which the default
-    // --mem-alloc=parsing-only allows, and -v reports apart
+    // A packet whose CRC is wrong is nomatch under the default
+    // --mem-alloc=parsing-only, and handling it allocates nothing: the
+    // codec's error holds the field's number, not a copy of its name
     let packets = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../libexpectb/xtce/packets.xtce")
         .to_string_lossy()
@@ -152,5 +152,6 @@ fn test_bad_packet_under_parsing_only() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{}", stderr);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "nomatch\n");
-    assert!(stderr.contains("handling errors"), "{}", stderr);
+    assert!(stderr.contains("none while it ran"), "{}", stderr);
+    assert!(!stderr.contains("handling errors"), "{}", stderr);
 }

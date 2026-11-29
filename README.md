@@ -31,6 +31,20 @@ It is normally built as part of
 libexpectb as submodules, with the design documents, examples and
 packaging: `cargo build -p expectb` there builds `target/debug/expectb`.
 
+## See also
+
+- [libexpectb](https://crates.io/crates/libexpectb): the library this
+  command is built on, which parses and runs the scripts.
+- [libexpectb-xtce](https://crates.io/crates/libexpectb-xtce): the XTCE
+  support `-x` reads documents with.
+- [tcs-xtce](https://crates.io/crates/tcs-xtce): the XTCE compiler, whose
+  run-time codec libexpectb-xtce uses.
+- [expectb on PyPI](https://pypi.org/project/expectb/): the same scripts
+  run from Python.
+- [TCSpecial](https://vomlehn.github.io/tcspecial/): flight software that
+  relays commands and telemetry between an operations center and a
+  vehicle's devices; expectb is one of the TCS projects around it.
+
 ## License
 
 Licensed under either of the Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/vomlehn/expectb-cmd/blob/main/LICENSE-APACHE)

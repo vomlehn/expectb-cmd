@@ -4,8 +4,14 @@ version = "0.1.0"
 edition = "2021"
 authors = ["David VomLehn"]
 license = "MIT OR Apache-2.0"
+description = """\
+Run scripts that hold byte-level conversations over sockets, serial \
+lines, pipes and other I/O, as expect(1) does, to test protocols"""
+readme = "README.md"
 # run-on-pty is built beside it, for tests and examples
 default-run = "expectb"
+# Not published on crates.io: expectb is used from its checkout.
+publish = false
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

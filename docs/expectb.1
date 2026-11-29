@@ -281,13 +281,14 @@ bug, stops the script with an error naming it and its line.
 Handling an error may allocate, as for a message saying what went wrong,
 and isn't counted, though nothing in
 .Nm
-does so but the XTCE codec:
+does:
 a packet that matches a container's pattern but doesn't decode, such as
 one whose CRC is wrong, is
 .Cm nomatch
-and the run goes on.
+and the run goes on, with nothing allocated.
+If something handling an error does allocate,
 .Fl v
-reports what handling errors allocated apart from the rest.
+reports it apart from the rest.
 What the
 .Fl v
 and
@@ -2216,10 +2217,25 @@ Captured, as in
 .Li try($p) ${ Ns Ar container Ns Li } ,
 or with
 .Ql ^
-before it, the name has the container's type, and is
+before it, the name has the container's type.
+Bytes that match the pattern but don't decode, as when a CRC is wrong,
+aren't the container: in a
+.Ic match ,
+the
+.Ic try
+doesn't run, the bytes are taken, and
+.Ic otherwise
+runs with them, as
+.Cm nomatch ;
+an assigned
+.Ic match
+or
+.Ic expect
+of the container is
 .Cm nomatch
-with its bytes if they match the pattern but don't decode, as when a
-CRC is wrong.
+with them, and a bare
+.Ic expect
+of it fails, as for any pattern that doesn't match.
 Like any pattern, it searches what came, unless it starts with
 .Ql ^ :
 when packets come one after another on a stream, write

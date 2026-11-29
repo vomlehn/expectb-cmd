@@ -19,7 +19,7 @@ use nix::sys::time::TimeSpec;
 use libexpectb::alloc::MemAlloc;
 use libexpectb::budget::Budget;
 use libexpectb::parse::{
-    compile_with_options, CompileError, CompileOptions, Compiled,
+    compile_with_options, CompileError, CompileOptions, Compiled, Recursion,
 };
 use libexpectb::parser_error;
 use libexpectb::value::Value;
@@ -89,6 +89,12 @@ pub enum ExpectbAppError {
          \"parsing-only\""
     )]
     InvalidMemAlloc(String),
+
+    #[error(
+        "Invalid --recursion value \"{0}\", must be \"error\", \"warn\" \
+         or \"allow\""
+    )]
+    InvalidRecursion(String),
 
     // Something in the script would allocate while it runs, under
     // --mem-alloc=parsing-only, found with -n
@@ -308,7 +314,10 @@ fn parse_and_execute(
     let variables = parse_vars(app.values_of("VAR"))?;
     let expect_tty_max = parse_expect_tty_max(app.value_of("EXPECTTTYMAX"))?;
     let match_max = parse_match_max(app.value_of("MATCHMAX"))?;
-    let options = CompileOptions { max_match_memory };
+    let options = CompileOptions {
+        max_match_memory,
+        recursion: parse_recursion(app.value_of("RECURSION"))?,
+    };
     let codec = read_xtce(app)?.map(|doc| doc.codec());
     let compiled = libexpectb::parse::compile_with_xtce(
         input,
@@ -456,6 +465,30 @@ fn read_xtce(
         .map_err(ExpectbAppError::BadXtce)
 }
 
+/// Parse the --recursion value.
+///
+/// # Arguments
+///
+/// * `value` - The value given, if any
+///
+/// # Returns
+///
+/// What a procedure that recurses is; an error if no value is given.
+///
+/// # Errors
+///
+/// Returns `InvalidRecursion` for a value that isn't one.
+fn parse_recursion(value: Option<&str>) -> Result<Recursion, ExpectbAppError> {
+    match value {
+        None | Some("error") => Ok(Recursion::Error),
+        Some("warn") => Ok(Recursion::Warn),
+        Some("allow") => Ok(Recursion::Allow),
+        Some(other) => {
+            Err(ExpectbAppError::InvalidRecursion(other.to_string()))
+        }
+    }
+}
+
 /// Parse the --mem-alloc value.
 ///
 /// # Arguments
@@ -591,6 +624,12 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .value_name("when")
              .takes_value(true)
              .long("mem-alloc"))
+        .arg(Arg::with_name("RECURSION")
+             .help("What a procedure that calls itself, directly or through \
+                 others, is: \"error\", the default, \"warn\" or \"allow\"")
+             .value_name("what")
+             .takes_value(true)
+             .long("recursion"))
         .get_matches_from(args);
     set_debug(app.is_present("DEBUG"));
     libexpectb::debug!("Command line {:?}", args);
@@ -2859,6 +2898,180 @@ mod tests {
         assert_eq!(cmds.most_match_max(Some(10)), Some(50));
         assert_eq!(cmds.most_match_max(Some(100)), Some(100));
         assert_eq!(cmds.most_match_max(None), None);
+    }
+
+    #[test]
+    fn test_procedures() {
+        // Calls, before the declaration too; typed parameters and results;
+        // return from inside a loop and a match
+        let script = "fn greet($who) { send \"hi \" $who hex [0a]; } \
+            call greet(\"ann\"); \
+            $d = call double(21); send $d; \
+            fn double($n: u16be) -> u16be { return $n * 2; } \
+            fn upto($limit: u8) -> u8 { \
+                $i: u8 = 0; \
+                loop { $i += 1; if $i == $limit { return $i; } } } \
+            $u = call upto(3); send $u; \
+            fn first() -> bytes { \
+                match { try($m) \"ok\" { return $m; } } return \"none\"; } \
+            $f = call first(); send $f;";
+        let r = run(script, vec![Some(b"ok")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"hi ann\n\x00\x2a\x03ok");
+        // A parameter is the procedure's own: changing it leaves the
+        // caller's name as it was
+        let r = run(
+            "$a = \"x\"; fn f($p) { $p = \"y\"; send $p; } call f($a); \
+             send $a;",
+            vec![],
+        );
+        assert_eq!(r.output, b"yx");
+        // A declaration is written as it was given
+        assert_eq!(
+            compile("fn f($a: u8, $b) -> u8 { return $a; }")
+                .unwrap()
+                .to_string(),
+            "fn f($a: u8, $b) -> u8 { return $a; }"
+        );
+    }
+
+    #[test]
+    fn test_procedure_errors() {
+        let refused = [
+            // A body sees its parameters and names, not the script's
+            ("$t = 1; fn f() { send $t; } call f();", "$t isn't bound"),
+            ("return;", "return is only allowed in a procedure"),
+            ("fn f() { break; } call f();", "break isn't in a loop"),
+            ("if true { fn f() { } }", "only at the top level"),
+            ("fn f($a) { } call f(1, 2);", "f takes 1 argument, not 2"),
+            ("fn f($a) { } call f(be);", "f takes values, not words"),
+            ("fn f() { } $x = call f();", "f returns nothing"),
+            (
+                "fn f($a) { if $a == 1 { return; } return 2; } call f(1);",
+                "returns nothing elsewhere",
+            ),
+            (
+                "fn f() -> u8 { return; } call f();",
+                "its return must give one",
+            ),
+            ("fn timestamp() { }", "a built-in function"),
+            ("fn g() { } fn g() { }", "declared on line 1"),
+            (
+                "fn f() { match { try($_) \"a\" { } } expect continue; }",
+                "expect continue",
+            ),
+        ];
+        for (script, want) in refused {
+            match compile(script) {
+                Err(e) => {
+                    assert!(e.to_string().contains(want), "{}: {}", script, e)
+                }
+                Ok(_) => panic!("{} compiled", script),
+            }
+        }
+        // A variable given to the script is seen in a body
+        let host = [("host", Value::Bytes(b"h".to_vec()))];
+        let compiled = super::compile_script(
+            "fn f() { send $host; } call f();",
+            &CompileOptions::default(),
+            &host,
+        )
+        .unwrap();
+        assert_eq!(run_cmds(compiled.cmds, vec![]).output, b"h");
+    }
+
+    #[test]
+    fn test_recursion() {
+        use libexpectb::parse::Recursion;
+        let options = |recursion| CompileOptions {
+            recursion,
+            ..CompileOptions::default()
+        };
+        // Direct, mutual and three-way recursion are each an error, by
+        // default, naming the calls
+        for (script, want) in [
+            (
+                "fn f() { call f(); }",
+                "line 1: recursion: f calls itself at line 1; allow it with \
+                 --recursion=allow",
+            ),
+            (
+                "fn a() { call b(); }\nfn b() { call a(); }",
+                "line 1: recursion: a calls b at line 1, which calls a at \
+                 line 2; allow it with --recursion=allow",
+            ),
+            (
+                "fn a() { call b(); }\nfn b() { call c(); }\n\
+                 fn c() { call a(); }",
+                "line 1: recursion: a calls b at line 1, which calls c at \
+                 line 2, which calls a at line 3; allow it with \
+                 --recursion=allow",
+            ),
+        ] {
+            let e = compile(script).err().map(|e| e.to_string());
+            assert!(e.as_deref().is_some_and(|e| e.contains(want)), "{:?}", e);
+        }
+        // Allowed, it runs, saving the procedure's names at each call
+        let fact = "fn fact($n: u32be) -> u32be { \
+                if $n <= 1 { return 1; } \
+                $less = call fact($n - 1); return $n * $less; } \
+            $r = call fact(10); send $r;";
+        let warned =
+            super::compile_script(fact, &options(Recursion::Warn), &[])
+                .unwrap();
+        assert_eq!(
+            warned.warnings,
+            vec!["line 1: warning: recursion: fact calls itself at line 1"]
+        );
+        let allowed =
+            super::compile_script(fact, &options(Recursion::Allow), &[])
+                .unwrap();
+        assert!(allowed.warnings.is_empty());
+        let r = run_cmds(allowed.cmds, vec![]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, 3_628_800u32.to_be_bytes());
+        // Calls nest at most procs::MAX_DEPTH deep
+        let endless = "fn f($n: u32be) { call f($n + 1); } call f(0);";
+        let compiled =
+            super::compile_script(endless, &options(Recursion::Allow), &[])
+                .unwrap();
+        let r = run_cmds(compiled.cmds, vec![]);
+        let e = r.result.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("deeper than 1000"), "{}", e);
+        assert!(super::parse_recursion(Some("maybe")).is_err());
+    }
+
+    #[test]
+    fn test_procedures_parsing_only() {
+        // A script with procedures, and no recursion, runs under the
+        // default, --mem-alloc=parsing-only, checked; with recursion
+        // allowed, it is refused
+        let dir = TestDir::new(format!("expectb-procs-{}", std::process::id()));
+        let output = dir.join("out");
+        let output = output.to_str().unwrap();
+        let script = "fn twice($s) -> bytes { return $s $s; } \
+            $a = call twice(\"ab\"); $b = call twice(\"cd\"); send $a $b;";
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "-c",
+            script,
+            "file",
+            "/dev/null",
+            output,
+        ]);
+        assert!(matches!(r, Ok(true)), "{:?}", r);
+        assert_eq!(std::fs::read(output).unwrap(), b"ababcdcd");
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "--recursion=allow",
+            "-c",
+            "fn f($n: u8) { if $n > 0 { call f($n - 1); } } call f(3);",
+            "file",
+            "/dev/null",
+            output,
+        ]);
+        let e = r.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("the procedure f at line 1"), "{}", e);
     }
 
     #[test]

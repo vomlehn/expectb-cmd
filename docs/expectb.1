@@ -15,6 +15,7 @@
 .Op Fl Fl match-max Ns = Ns Ar size
 .Op Fl Fl max-match-memory Ns = Ns Ar size
 .Op Fl Fl mem-alloc Ns = Ns Ar when
+.Op Fl Fl recursion Ns = Ns Ar what
 .Op Fl r Ar max-retries
 .Op Fl t Ar timeout
 .Op Fl Fl var Ar name Ns = Ns Ar value ...
@@ -336,6 +337,21 @@ one that does.
 .It Fl n , Fl Fl no-execute
 Parse the script and report any errors, but don't execute it or create
 the I/O object.
+.It Fl Fl recursion Ns = Ns Ar what
+What a procedure that calls itself, directly or through others, is, as
+.Ic fn
+describes:
+.Cm error ,
+the default, a syntax error that names the calls that make the cycle and
+says to give this option;
+.Cm warn ,
+allowed, with the same words as a warning on standard error; or
+.Cm allow ,
+allowed.
+The memory a recursive script needs can't be known before it runs, so
+it doesn't run under
+.Fl Fl mem-alloc Ns = Ns Cm parsing-only ,
+whatever this says.
 .It Fl r Ar max-retries , Fl Fl max-retries Ns = Ns Ar max-retries
 Maximum number of reads a single
 .Ic expect
@@ -689,7 +705,8 @@ is a pattern, described under
 program          ::= command*
 command          ::= name [ ":" decl-type ] "=" source
                    | name ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) item+ ";"
-                   | "break" [ item+ ] ";"
+                   | ( "break" | "return" ) [ item+ ] ";"
+                   | "fn" word "(" params ")" [ "->" type ] block
                    | ( call-expr | "memory" | unpack-expr ) ";"
                    | "config" config-name "=" config-value+ ";"
                    | "config" config-name "=" "{" config-member* "}" ";"
@@ -714,6 +731,8 @@ pack-entry       ::= word "=" item+ ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
                    | ( "timeout" | "eof" | "overrun" ) [ bound-name ] block
+params           ::= [ param ( "," param )* ]
+param            ::= name [ ":" decl-type ]
 as-type          ::= word | xtce-type-path
                    | "[" type ";" number "]"
 type             ::= word
@@ -1528,6 +1547,74 @@ or
 and the others numbers, which may be written in hex, as
 .Ql 0x1021 .
 It is called as a preset is.
+.It Ic fn Ar name Ns ( Ns Ar $param Ns Oo : Ar type Oc , ... ) Oo Ic -> Ar type Oc No { Ar commands No }
+Declare a procedure, as
+.Xr expect 1 Ns 's
+.Ic proc
+does, which
+.Ic call Ar name Ns ( ... )
+runs, and which may
+.Ic expect ,
+.Ic send
+and do anything else a script does.
+It is declared only at the top level of the script, not in a block, and
+may be called before its declaration.
+Its name may not be that of a built-in function, a function the program
+gives, a CRC or another procedure.
+Each call gives a value for each parameter, which is assigned to it as
+.Li $ Ns Ar param Ns Oo : Ar type Oc No = Ar value ;
+assigns, so a parameter with a type, built in or XTCE, gives its value
+the type, and checks it.
+A procedure's body sees its parameters, the names it binds and the
+variables given with
+.Fl Fl var ,
+not the names the script binds, or its caller's: it changes its
+caller's names only by what it returns.
+Settings, set with
+.Ic config ,
+are the run's, so a change in a procedure lasts after it returns; to give
+one
+.Ic expect
+its own timeout,
+.Ic within
+does that.
+.Ic expect_before
+and
+.Ic expect_after
+in effect at the call are in effect in the body.
+.Ic break
+and
+.Ic expect continue
+don't reach out of a procedure.
+With
+.Ic -> Ar type ,
+which is a built-in type, each value returned is given that type.
+.Pp
+A procedure's parameters and names each have room made before the run,
+once, as a block's names do, sized for the longest value any call gives
+it, so calls allocate nothing, and run under
+.Fl Fl mem-alloc Ns = Ns Cm parsing-only .
+A result that grows with an argument, passed back to the same
+procedure, has no limit, as each call widens the room the next is given.
+A procedure that calls itself, directly or through others, is an error
+unless
+.Fl Fl recursion
+allows it; then each call saves the procedure's names, and puts them
+back when it returns.
+Calls nest at most 1000 deep, as Tcl's do, or less if the stack of the
+thread running the script would otherwise run out; a call deeper fails,
+as a failed
+.Ic expect
+does.
+.It Ic return Oo Ar value Oc ;
+End the procedure it is in, giving the value, if any, as its result.
+In a procedure that returns a value, every
+.Ic return
+gives one; falling off the end of the body gives
+.Cm none .
+Using the result of a procedure that returns nothing, or a
+.Ic return
+outside a procedure, is a syntax error.
 .It Ic memory ;
 Print on standard error the memory allocated so far: before the script
 started running and since, how much is in use now, and the most ever in
@@ -1616,7 +1703,7 @@ the value its
 .Ic break
 gives;
 .It Ic call Ar function Ns ( ... ) ;
-the function's result;
+the function's result, or what the procedure returns;
 .It Ic env Ar string ;
 the environment variable of that name, read when the script is parsed,
 so that an unset one is a syntax error;

@@ -233,6 +233,15 @@ impl Terminal {
         }
     }
 
+    /// Type text, with no Enter after it.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The text
+    pub fn type_text(&mut self, text: &str) {
+        self.other.write_all(text.as_bytes()).unwrap();
+    }
+
     /// Type a line, ending it with Enter.
     ///
     /// # Arguments

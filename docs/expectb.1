@@ -174,10 +174,10 @@ A statement that gives its own
 keeps to that instead.
 .It Fl Fl interact
 Once the script has run to its end successfully, connect the terminal
-to the I/O object, as
-.Xr expect 1 Ns 's
+to the I/O object, as an
 .Ic interact
-does: what the user types is sent to the I/O object, and what it sends
+command with no clauses at the end of the script would: what the user
+types is sent to the I/O object, and what it sends
 is written to standard output, starting with any input the script read
 but didn't consume.
 If standard input is a terminal, it is put into raw mode for the
@@ -702,108 +702,114 @@ is a pattern, described under
 .Sx MATCHING .
 .\" BEGIN GENERATED SYNTAX: made from parser.lalrpop by "make grammar"; do not edit
 .Bd -literal
-program          ::= command*
-command          ::= name [ ":" decl-type ] "=" source
-                   | name ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) item+ ";"
-                   | ( "break" | "return" ) [ item+ ] ";"
-                   | "fn" word "(" params ")" [ "->" type ] block
-                   | ( call-expr | "memory" | unpack-expr ) ";"
-                   | "config" config-name "=" config-value+ ";"
-                   | "config" config-name "=" "{" config-member* "}" ";"
-                   | "crc" word "{" crc-param* "}"
-                   | "exit" ( "success" | "failure" | number ) ";"
-                   | "exit" "-" number ";"
-                   | "expect" "continue" ";"
-                   | "expect" match-opt* expect-expr ";"
-                   | ( "expect_before" | "expect_after" ) "{" extra-clause* "}"
-                   | "if" item+ block [ else-part ]
-                   | ( "loop" | "on_exit" ) "{" command* "}"
-                   | "match" match-opt* "{" try-clause+ match-end* "}"
-                   | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send_log" | "send" | "sleep" ) item+ ";"
-                   | "send" word item+ ";"
-                   | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
-                   | xtce-name "=" item+ ";"
-                   | xtce-name "=" "{" pack-entry* "}" ";"
-                   | "space_system" xtce-name block
-unpack-expr      ::= "unpack" xtce-name item+
-pack-entry       ::= word "=" item+ ";"
-                   | word "=" "{" pack-entry* "}" ";"
-block            ::= "{" command* "}"
-extra-clause     ::= try-clause
-                   | ( "timeout" | "eof" | "overrun" ) [ bound-name ] block
-params           ::= [ param ( "," param )* ]
-param            ::= name [ ":" decl-type ]
-as-type          ::= word | xtce-type-path
-                   | "[" type ";" number "]"
-type             ::= word
-                   | "[" type ";" number "]"
-decl-type        ::= [ "/" ] word ( "/" word )*
-                   | "[" type ";" number "]"
-source           ::= item+ ";"
-                   | "expect" match-opt* expect-expr ";"
-                   | "match" match-opt* "{" try-clause+ match-end* "}"
-                   | "loop" block
-                   | "env" string ";"
-                   | ( "expect_tty" | "expect_tty_secret" ) [ max-opt ] [ item+ ] ";"
-                   | "config" config-name [ "." word ] ";"
-                   | "pattern" expect-expr ";"
-                   | "pack" xtce-name [ "{" pack-entry* "}" ] ";"
-                   | "{" pack-entry* "}" ";"
-                   | unpack-expr ";"
-call-expr        ::= "call" word "(" call-args ")"
-call-arg         ::= item+
-                   | word
-call-args        ::= [ call-arg ( "," call-arg )* ]
-else-part        ::= "else" block
-                   | "else" "if" item+ block [ else-part ]
-item             ::= string | name | "timeout" | "eof" | "overrun" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
-                   | ( "hex" | "dec" | "bin" ) "[" digits* "]"
-                   | "." word
-                   | "as" as-type
-                   | [ "text" ] "(" item+ ")"
-                   | "[" bracket-body "]"
-bracket-body     ::= [ item+ ( "," item+ )* [ "," ] ]
-                   | [ item+ ] ".." [ item+ ]
-                   | [ item+ ] "..=" item+
-crc-param        ::= word ( based-number | number | "true" | "false" ) ";"
-max-opt          ::= "max" ( number | "unbounded" )
-                   | "max" "(" item+ ")"
-match-opt        ::= max-opt | "peek" | word
-                   | "within" number
-                   | "within" "(" item+ ")"
-expect-expr      ::= quantified* [ ( "|" quantified* )+ ]
-quantified       ::= atom | ".."
-                   | ( ".." | atom ) quantifier
-quantifier       ::= "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat
-                   | "{(" item+ ")" [ "," ] "}" [ "?" ]
-                   | "{(" item+ ")" "," "(" item+ ")" "}" [ "?" ]
-atom             ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
-                   | string | "." | "$" | "^" | name | xtce-name
-                   | "(" expect-expr ")"
-expect-byte      ::= digits [ ":" digits ]
-                   | digits "-" digits
-match-end        ::= ( "timeout" | "eof" | "overrun" | "otherwise" ) [ bound-name ] block
-bound-name       ::= "(" name ")"
-try-clause       ::= "try" bound-name expect-expr "{" command* "}"
-control-argument ::= [ "-" ] number
-                   | word | string
-                   | ( "hex" | "dec" | "bin" ) "[" digits* "]"
-config-member    ::= word "=" config-number ";"
-config-number    ::= [ "-" ] number
-config-name      ::= word | "timeout"
-config-value     ::= [ "-" ] number
-                   | "none" | "true" | "false" | string
-string           ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
-digits           ::= a byte in the string's base: up to ff in hex, 255 in dec or 11111111 in bin
-number           ::= decimal number, such as 2, 1_000, 0.5 or 1e-3
-repeat           ::= "{" n [ "," [ m ] ] "}", with no spaces
-lazy-repeat      ::= repeat "?", with no space
-based-number     ::= "0x" followed by hex digits, or "0b" by binary ones, with _ allowed between them
-word             ::= letter or _ followed by letters, digits and _
-name             ::= "$" followed by a letter or _, then letters, digits and _
-xtce-name        ::= "${" followed by an XTCE path, then "}", on one line
-xtce-type-path   ::= "/" word ( "/" word )*, with no spaces, after "as"
-comment          ::= "#" to end of line
+program             ::= command*
+command             ::= name [ ":" decl-type ] "=" source
+                      | name ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) item+ ";"
+                      | ( "break" | "return" ) [ item+ ] ";"
+                      | "fn" word "(" params ")" [ "->" type ] block
+                      | interact-expr
+                      | "interact" match-opt* ";"
+                      | ( call-expr | "memory" | unpack-expr ) ";"
+                      | "config" config-name "=" config-value+ ";"
+                      | "config" config-name "=" "{" config-member* "}" ";"
+                      | "crc" word "{" crc-param* "}"
+                      | "exit" ( "success" | "failure" | number ) ";"
+                      | "exit" "-" number ";"
+                      | "expect" "continue" ";"
+                      | "expect" match-opt* expect-expr ";"
+                      | ( "expect_before" | "expect_after" ) "{" extra-clause* "}"
+                      | "if" item+ block [ else-part ]
+                      | ( "loop" | "on_exit" ) "{" command* "}"
+                      | "match" match-opt* "{" try-clause+ match-end* "}"
+                      | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send_log" | "send" | "sleep" ) item+ ";"
+                      | "send" word item+ ";"
+                      | "control" "io" word ( "|" word )* ( word | "break" ) control-argument* ";"
+                      | xtce-name "=" item+ ";"
+                      | xtce-name "=" "{" pack-entry* "}" ";"
+                      | "space_system" xtce-name block
+unpack-expr         ::= "unpack" xtce-name item+
+pack-entry          ::= word "=" item+ ";"
+                      | word "=" "{" pack-entry* "}" ";"
+block               ::= "{" command* "}"
+extra-clause        ::= try-clause
+                      | ( "timeout" | "eof" | "overrun" ) [ bound-name ] block
+interact-expr       ::= "interact" match-opt* "{" interact-clause* interact-end-clause* "}"
+interact-clause     ::= word bound-name expect-expr "{" command* "}"
+interact-end-clause ::= ( "timeout" | "eof" ) [ bound-name ] block
+params              ::= [ param ( "," param )* ]
+param               ::= name [ ":" decl-type ]
+as-type             ::= word | xtce-type-path
+                      | "[" type ";" number "]"
+type                ::= word
+                      | "[" type ";" number "]"
+decl-type           ::= [ "/" ] word ( "/" word )*
+                      | "[" type ";" number "]"
+source              ::= item+ ";"
+                      | "expect" match-opt* expect-expr ";"
+                      | "match" match-opt* "{" try-clause+ match-end* "}"
+                      | "loop" block
+                      | interact-expr
+                      | "env" string ";"
+                      | ( "expect_tty" | "expect_tty_secret" ) [ max-opt ] [ item+ ] ";"
+                      | "config" config-name [ "." word ] ";"
+                      | "pattern" expect-expr ";"
+                      | "pack" xtce-name [ "{" pack-entry* "}" ] ";"
+                      | "{" pack-entry* "}" ";"
+                      | unpack-expr ";"
+call-expr           ::= "call" word "(" call-args ")"
+call-arg            ::= item+
+                      | word
+call-args           ::= [ call-arg ( "," call-arg )* ]
+else-part           ::= "else" block
+                      | "else" "if" item+ block [ else-part ]
+item                ::= string | name | "timeout" | "eof" | "overrun" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
+                      | ( "hex" | "dec" | "bin" ) "[" digits* "]"
+                      | "." word
+                      | "as" as-type
+                      | [ "text" ] "(" item+ ")"
+                      | "[" bracket-body "]"
+bracket-body        ::= [ item+ ( "," item+ )* [ "," ] ]
+                      | [ item+ ] ".." [ item+ ]
+                      | [ item+ ] "..=" item+
+crc-param           ::= word ( based-number | number | "true" | "false" ) ";"
+max-opt             ::= "max" ( number | "unbounded" )
+                      | "max" "(" item+ ")"
+match-opt           ::= max-opt | "peek" | word
+                      | "within" number
+                      | "within" "(" item+ ")"
+expect-expr         ::= quantified* [ ( "|" quantified* )+ ]
+quantified          ::= atom | ".."
+                      | ( ".." | atom ) quantifier
+quantifier          ::= "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat
+                      | "{(" item+ ")" [ "," ] "}" [ "?" ]
+                      | "{(" item+ ")" "," "(" item+ ")" "}" [ "?" ]
+atom                ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
+                      | string | "." | "$" | "^" | name | xtce-name
+                      | "(" expect-expr ")"
+expect-byte         ::= digits [ ":" digits ]
+                      | digits "-" digits
+match-end           ::= ( "timeout" | "eof" | "overrun" | "otherwise" ) [ bound-name ] block
+bound-name          ::= "(" name ")"
+try-clause          ::= "try" bound-name expect-expr "{" command* "}"
+control-argument    ::= [ "-" ] number
+                      | word | string
+                      | ( "hex" | "dec" | "bin" ) "[" digits* "]"
+config-member       ::= word "=" config-number ";"
+config-number       ::= [ "-" ] number
+config-name         ::= word | "timeout"
+config-value        ::= [ "-" ] number
+                      | "none" | "true" | "false" | string
+string              ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
+digits              ::= a byte in the string's base: up to ff in hex, 255 in dec or 11111111 in bin
+number              ::= decimal number, such as 2, 1_000, 0.5 or 1e-3
+repeat              ::= "{" n [ "," [ m ] ] "}", with no spaces
+lazy-repeat         ::= repeat "?", with no space
+based-number        ::= "0x" followed by hex digits, or "0b" by binary ones, with _ allowed between them
+word                ::= letter or _ followed by letters, digits and _
+name                ::= "$" followed by a letter or _, then letters, digits and _
+xtce-name           ::= "${" followed by an XTCE path, then "}", on one line
+xtce-type-path      ::= "/" word ( "/" word )*, with no spaces, after "as"
+comment             ::= "#" to end of line
 .Ed
 .\" END GENERATED SYNTAX
 .Ss Data
@@ -1164,6 +1170,102 @@ stays its error.
 They run before
 .Fl Fl interact
 hands the I/O object over.
+.It Ic interact Oo Ar options Oc ; | Ic interact Oo Ar options Oc No { Oo Ic input Ns \&( Ns Ar $name Ns \&) Ar pattern No { Ar commands No } Oc ... Oo Ic output Ns \&( Ns Ar $name Ns \&) Ar pattern No { Ar commands No } Oc ... Oo Ic timeout No { ... } Oc Oo Ic eof No { ... } Oc }
+Hand the I/O object to the person at the terminal, as
+.Xr expect 1 Ns 's
+.Ic interact
+does, anywhere in the script, which goes on after it.
+What the person types is sent to the I/O object, and what the I/O
+object sends is shown to them.
+.Ic input
+and
+.Ic output
+are the person's: what they type, and what they are shown, as in
+.Xr expect 1 ,
+whose patterns watch what the user types unless
+.Fl o
+makes them watch the program's output; they aren't the I/O object's
+input and output, which
+.Ic expect
+reads and
+.Ic send
+writes.
+For example, to leave with Ctrl-] and answer a prompt the other end
+shows:
+.Bd -literal -offset indent
+interact {
+    input($_) hex [1d] { break; }
+    output($_) "Password: " { send $password hex [0d]; }
+}
+println "back in the script";
+.Ed
+.Pp
+An
+.Ic input
+clause's pattern is matched against what the person types: what may
+still match is held back, and once the pattern matches, what it matched
+is taken out, so the I/O object never sees it, and the clause's
+commands run; once nothing can match, what was held is sent.
+Its pattern must have a longest match, as what is held is.
+An
+.Ic output
+clause's pattern is matched against what the I/O object sends, which is
+shown as it comes, and its commands run once it matches.
+Patterns search what comes, as if each began with
+.Ql .*? ,
+so they can't start with
+.Ql ^ ,
+and can't use names yet.
+Each clause binds what it matched to its name, as
+.Ic try
+does.
+With
+.Ic within ,
+the
+.Ic timeout
+clause runs when nothing has come from either side for that long, and
+the interaction goes on; the
+.Ic eof
+clause runs when the I/O object's input ends, and the
+.Ic interact
+ends.
+It also ends when the person's input ends, which happens only when
+standard input isn't a terminal, so keys can be fed to it from a file.
+.Pp
+A clause's commands may be any commands, and run with nothing copied;
+the interaction goes on after them, unless a
+.Ic break
+leaves the
+.Ic interact ,
+as it leaves a
+.Ic loop ,
+giving it a value if it is assigned, as in
+.Li $why = interact { input($_) \(dq~.\(dq { break \(dqquit\(dq; } } .
+.Ic return
+leaves the procedure it is in, and
+.Ic exit
+the run.
+.Ic expect continue
+doesn't reach out of a clause, and an
+.Ic interact
+can't be in another's clause.
+.Ic anycase
+makes letters match in either case.
+.Pp
+If standard input is a terminal, it is in raw mode while the interaction
+copies, so each key is sent as it is typed, and as it was while a
+clause's commands run and once the
+.Ic interact
+ends.
+With the
+.Cm stdio
+I/O object, the person is at
+.Pa /dev/tty .
+For a
+.Cm pipe ,
+Enter is sent as a newline.
+Everything it needs is made before the run, so it runs under
+.Fl Fl mem-alloc Ns = Ns Cm parsing-only .
 .It Ic print Ar string ... ;
 Print the text strings on standard output, joined together.
 A lone
@@ -1702,6 +1804,12 @@ though the patterns still see a name bound before it;
 the value its
 .Ic break
 gives;
+.It Ic interact No { ... }
+the value its
+.Ic break
+gives, or
+.Cm none
+if it ends without one;
 .It Ic call Ar function Ns ( ... ) ;
 the function's result, or what the procedure returns;
 .It Ic env Ar string ;

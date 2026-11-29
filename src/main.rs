@@ -3075,6 +3075,52 @@ mod tests {
     }
 
     #[test]
+    fn test_interact_errors() {
+        for (script, want) in [
+            (
+                "interact { input($_) \"a\" .* { } }",
+                "an input pattern needs a longest match",
+            ),
+            ("interact { input($_) ^ \"a\" { } }", "can't start with ^"),
+            (
+                "$p = pattern \"a\"; interact { output($_) $p { } }",
+                "can't use names yet",
+            ),
+            ("interact peek { }", "doesn't take peek"),
+            ("interact { typed($_) \"a\" { } }", "input, output, timeout"),
+            (
+                "interact { timeout { } timeout { } }",
+                "more than one timeout",
+            ),
+            (
+                "interact { input($_) \"a\" { interact; } }",
+                "in another interact's clause",
+            ),
+            (
+                "match { try($_) \"a\" { interact { input($_) \"b\" { \
+                 expect continue; } } } }",
+                "expect continue",
+            ),
+        ] {
+            match compile(script) {
+                Err(e) => {
+                    assert!(e.to_string().contains(want), "{}: {}", script, e)
+                }
+                Ok(_) => panic!("{} compiled", script),
+            }
+        }
+        // Written as it was given
+        for script in [
+            "interact;",
+            "interact within (5) { input($k) hex [7e 2e] { break; } \
+             output($_) hex [6f 6b] { send hex [79]; } timeout {} \
+             eof($e) {} }",
+        ] {
+            assert_eq!(compile(script).unwrap().to_string(), script);
+        }
+    }
+
+    #[test]
     fn test_xtce_option() {
         // -x and --xtce read XTCE documents, resolved together, for the
         // script's ${...} names and types

@@ -49,7 +49,7 @@ fn interact_sends_what_stops_matching() {
 fn interact_output_clause_replies() {
     // When cat sends PING, the clause sends PONG, which cat sends back
     let mut terminal = run("interact { input($_) \"~.\" { break; } \
-         output($p) \"PING\" { send \"PONG \" $p hex [0a]; } }");
+         output($p) \"PING\" { send \"PONG \" $p 0x[0a]; } }");
     terminal.type_line("PING");
     terminal.wait_for("PONG PING");
     terminal.type_text("~.");

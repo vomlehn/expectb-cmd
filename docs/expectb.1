@@ -764,7 +764,7 @@ call-args           ::= [ call-arg ( "," call-arg )* ]
 else-part           ::= "else" block
                       | "else" "if" item+ block [ else-part ]
 item                ::= string | name | "timeout" | "eof" | "overrun" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
-                      | ( "hex" | "dec" | "bin" ) "[" digits* "]"
+                      | ( "0x[" | "0d[" | "0b[" ) digits* "]"
                       | "." word
                       | "as" as-type
                       | [ "text" ] "(" item+ ")"
@@ -784,7 +784,7 @@ quantified          ::= atom | ".."
 quantifier          ::= "*" | "*?" | "+" | "+?" | "?" | "??" | repeat | lazy-repeat
                       | "{(" item+ ")" [ "," ] "}" [ "?" ]
                       | "{(" item+ ")" "," "(" item+ ")" "}" [ "?" ]
-atom                ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
+atom                ::= ( "0x[" | "0d[" | "0b[" ) expect-byte* "]"
                       | string | "." | "$" | "^" | name | xtce-name
                       | "(" expect-expr ")"
 expect-byte         ::= digits [ ":" digits ]
@@ -794,14 +794,14 @@ bound-name          ::= "(" name ")"
 try-clause          ::= "try" bound-name expect-expr "{" command* "}"
 control-argument    ::= [ "-" ] number
                       | word | string
-                      | ( "hex" | "dec" | "bin" ) "[" digits* "]"
+                      | ( "0x[" | "0d[" | "0b[" ) digits* "]"
 config-member       ::= word "=" config-number ";"
 config-number       ::= [ "-" ] number
 config-name         ::= word | "timeout"
 config-value        ::= [ "-" ] number
                       | "none" | "true" | "false" | string
 string              ::= '"' ( char | "\er" | "\en" | "\e\e" )* '"'
-digits              ::= a byte in the string's base: up to ff in hex, 255 in dec or 11111111 in bin
+digits              ::= a byte in the string's base: up to ff in 0x[, 255 in 0d[ or 11111111 in 0b[
 number              ::= decimal number, such as 2, 1_000, 0.5 or 1e-3
 repeat              ::= "{" n [ "," [ m ] ] "}", with no spaces
 lazy-repeat         ::= repeat "?", with no space
@@ -819,7 +819,7 @@ takes one or more pieces of data, which are joined together.
 Each piece is either a list of hex bytes in square brackets, or a text
 string in double quotes:
 .Bd -literal -offset indent
-hex [48 65 6c 6c 6f] "Hello" hex [0d 0a]
+0x[48 65 6c 6c 6f] "Hello" 0x[0d 0a]
 .Ed
 .Pp
 Hex bytes are one or two hex digits, in either case.
@@ -832,7 +832,7 @@ the escape sequences
 .Ql \e\e
 (backslash).
 There is no way to put a double quote in a text string; use
-.Ql hex [22]
+.Ql 0x[22]
 instead.
 .Pp
 .Ic expect
@@ -848,7 +848,7 @@ Numbers, typed values and operators are described under
 Send the bytes of
 .Ar value :
 byte and text strings, names and expressions, joined, as in
-.Ql send hex [02] $body hex [03]; ,
+.Ql send 0x[02] $body 0x[03]; ,
 each number in its type's byte order; see
 .Sx Expressions .
 A name whose value isn't bytes, such as one holding
@@ -1195,8 +1195,8 @@ For example, to leave with Ctrl-] and answer a prompt the other end
 shows:
 .Bd -literal -offset indent
 interact {
-    input($_) hex [1d] { break; }
-    output($_) "Password: " { send $password hex [0d]; }
+    input($_) 0x[1d] { break; }
+    output($_) "Password: " { send $password 0x[0d]; }
 }
 println "back in the script";
 .Ed
@@ -1374,11 +1374,11 @@ matches
 or
 .Cm false ;
 only the letters A to Z change case, however a pattern writes them, so
-.Ql hex [41]
+.Ql 0x[41]
 matches
 .Ql a
 too, but
-.Ql hex [5b] ,
+.Ql 0x[5b] ,
 .Ql \&[ ,
 doesn't match
 .Ql { .
@@ -1785,7 +1785,7 @@ A name's value comes from:
 .Bl -tag -width Ds
 .It Ar value
 byte and text strings, names and expressions, joined:
-.Li $x = hex [02] $body hex [03] ;
+.Li $x = 0x[02] $body 0x[03] ;
 .Li $n = $seq + 1 ;
 or, with a type,
 .Li $seq: u16be = 0 ;
@@ -1845,7 +1845,7 @@ Every
 .Ic try
 binds what it matched to a name, in parentheses, for its own commands,
 as
-.Li try($s) hex [10:f0] .{3} { ... } ;
+.Li try($s) 0x[10:f0] .{3} { ... } ;
 a script that has no use for it writes
 .Li $_ ,
 as in
@@ -1881,7 +1881,7 @@ Unlike a bare
 .Ic expect ,
 an assigned one doesn't fail when nothing matches.
 A pattern with no longest match, such as
-.Ql .*? hex [0d 0a] ,
+.Ql .*? 0x[0d 0a] ,
 matches at most the command's
 .Ic max ,
 or
@@ -1892,7 +1892,7 @@ keeps at most
 .Ic match_max ;
 .Ic max unbounded ,
 as in
-.Li $line = expect max unbounded .*? hex [0d 0a]; ,
+.Li $line = expect max unbounded .*? 0x[0d 0a]; ,
 takes a line of any length.
 A value copied from a truncated one, or joined from one, is truncated
 too.
@@ -1902,7 +1902,7 @@ bytes in its byte order, or the pattern it holds.
 In
 .Ic print
 and the other print commands, a name prints its value in hex, as
-.Ql hex [61 62] ,
+.Ql 0x[61 62] ,
 and
 .Fn text value
 prints a value's bytes as they are.
@@ -1928,7 +1928,7 @@ says.
 Values can be numbers of Rust's types, worked out with Rust's operators.
 A script that uses none is unchanged: pieces written next to each other
 are joined, as in
-.Li send \(dqid \(dq $n hex [0d 0a]; .
+.Li send \(dqid \(dq $n 0x[0d 0a]; .
 .Pp
 A name may be given a type after a colon, as
 .Li $seq: u16be = 0; .
@@ -2066,7 +2066,7 @@ any expression.
 .Pp
 .Ic call
 gives a value wherever an expression can be, as in
-.Li if call received($r) == hex [06] { ... } .
+.Li if call received($r) == 0x[06] { ... } .
 .Pp
 .Li $x += 1;
 is
@@ -2297,14 +2297,21 @@ extended regular expressions between pieces of data.
 .Ss Patterns
 The atoms of a pattern are:
 .Bl -tag -width Ds
-.It Ic hex No \&[ Ns Ar bytes Ns No \&] , Ic dec No \&[ Ns Ar bytes Ns No \&] , Ic bin No \&[ Ns Ar bytes Ns No \&]
+.It Li 0x[ Ns Ar bytes Ns Li \&] , Li 0d[ Ns Ar bytes Ns Li \&] , Li 0b[ Ns Ar bytes Ns Li \&]
 A byte string: a sequence of bytes written in hex, in decimal or in
 binary, as in
-.Ql hex [48 69] ,
-.Ql dec [72 105]
+.Ql 0x[48 69] ,
+.Ql 0d[72 105]
 and
-.Ql bin [01001000 01101001] ,
+.Ql 0b[01001000 01101001] ,
 each the same two bytes.
+The prefix starts with a digit, as Rust's
+.Ql 0x
+and
+.Ql 0b
+numbers do, so it can't be taken for a name, and the
+.Ql \&[
+follows it with no space between.
 Each byte must fit in one: up to
 .Ql ff ,
 .Ql 255
@@ -2321,9 +2328,9 @@ a byte that equals
 in the bits set in the mask
 .Ar mm ,
 so
-.Ql hex [41:f0]
+.Ql 0x[41:f0]
 matches any byte from 40 to 4f, and
-.Ql hex [00:00]
+.Ql 0x[00:00]
 matches any byte;
 .It Ar lo Ns - Ns Ar hi
 a byte from
@@ -2331,9 +2338,9 @@ a byte from
 to
 .Ar hi ,
 as in
-.Ql hex [30-39]
+.Ql 0x[30-39]
 or
-.Ql dec [48-57]
+.Ql 0d[48-57]
 for an ASCII digit.
 .El
 A byte string always says its base: a bare
@@ -2416,7 +2423,7 @@ A
 .Ic {
 directly followed by a digit is a quantifier; with anything else after
 it, it starts a block, so
-.Ql try($_) hex [01]{2} { ... }
+.Ql try($_) 0x[01]{2} { ... }
 needs no space.
 .Pp
 Unlike
@@ -2427,12 +2434,12 @@ string:
 repeats
 .Ql ab ,
 and
-.Ql hex [01 02]{3}
+.Ql 0x[01 02]{3}
 repeats the pair.
 There are no bracket expressions, since
 .Ql \&[
 belongs to byte strings; use a range, a mask or an alternation such as
-.Ql \&( hex [30-39] | hex [41-46] \&) .
+.Ql \&( 0x[30-39] | 0x[41-46] \&) .
 There are no back-references.
 An empty alternative, as in
 .Ql \&( \(dqa\(dq | \&) ,
@@ -2451,7 +2458,7 @@ consumed.
 So
 .Ql expect \(dqPassword:\(dq;
 waits for a prompt after anything else, and
-.Ql expect ^ hex [a0:f0];
+.Ql expect ^ 0x[a0:f0];
 checks the very next byte.
 .Pp
 What a capture or an assigned command holds is the match itself, as
@@ -2497,9 +2504,9 @@ A command also decides as soon as every pattern has matched or failed,
 without waiting for the end of the read; only an anchored pattern can
 fail, since one searched for might still match later.
 So
-.Ql .*? hex [0d 0a]
+.Ql .*? 0x[0d 0a]
 matches at the first CR LF, and a greedy
-.Ql .* hex [0d 0a]
+.Ql .* 0x[0d 0a]
 takes everything up to the last CR LF in the read where it first
 matches, as a greedy regular expression takes all of
 .Xr expect 1 Ns 's
@@ -2528,8 +2535,8 @@ looked at it.
 For example, given
 .Bd -literal -offset indent
 match {
-    try($_) hex [01] { ... }
-    try($_) hex [01 02 03] { ... }
+    try($_) 0x[01] { ... }
+    try($_) 0x[01 02 03] { ... }
 }
 .Ed
 .Pp
@@ -2660,7 +2667,7 @@ expectb server.expectb socket:inet,stream,tcp,passive 0.0.0.0:8080
 Expect two bytes, the first with its top bit set and the second anywhere
 from a0 to af:
 .Bd -literal -offset indent
-expect hex [80:80 a0:f0];
+expect 0x[80:80 a0:f0];
 .Ed
 .Pp
 Skip a banner line, then expect
@@ -2669,8 +2676,8 @@ or
 .Dq ok ,
 a space and a three-digit status, and the rest of the line:
 .Bd -literal -offset indent
-expect .*? hex [0d 0a];
-expect ( "OK" | "ok" ) " " hex [30-39]{3} .*? hex [0d 0a];
+expect .*? 0x[0d 0a];
+expect ( "OK" | "ok" ) " " 0x[30-39]{3} .*? 0x[0d 0a];
 .Ed
 .Pp
 The
@@ -2707,7 +2714,7 @@ Enhanced <SendExpr>:
 checksum <checksum-type> [<marker-variable>..<marker-variable>] |
 ^<marker-variable>
 .br
-<SendStr> is like hex [00 11 22]/"text data"
+<SendStr> is like 0x[00 11 22]/"text data"
 .br
 Checksum is used in the location where a checksum is to be inserted.
 The
@@ -2729,7 +2736,7 @@ Enhanced <ExpectExpr>
 checksum <checksum-type> [<marker-variable>..<marker-variable>] |
 ^<marker-variable>
 .br
-<ExpectStr> is like hex [33:44 55 66:77]/"text stuff"
+<ExpectStr> is like 0x[33:44 55 66:77]/"text stuff"
 .br
 Checksum computes the checksum from the first <marker-variable> to the
 second <marker-variable>. If the checksum bytes include the checksum

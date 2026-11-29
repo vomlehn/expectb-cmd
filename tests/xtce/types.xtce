@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The types half of a mission split across two documents, for the
+     tests of expectb -x given more than once: params.xtce has the
+     parameters that use these types, so neither is complete alone. -->
+<SpaceSystem xmlns="http://www.omg.org/spec/XTCE/20250214" name="Types">
+  <TelemetryMetaData>
+    <ParameterTypeSet>
+      <IntegerParameterType name="CountType" signed="false">
+        <IntegerDataEncoding sizeInBits="16"/>
+      </IntegerParameterType>
+    </ParameterTypeSet>
+  </TelemetryMetaData>
+</SpaceSystem>

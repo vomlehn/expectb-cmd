@@ -1,0 +1,3 @@
+# Sends /SC/Count, from params.xtce, whose type is in types.xtce
+${/SC/Count} = 42;
+send ${/SC/Count};

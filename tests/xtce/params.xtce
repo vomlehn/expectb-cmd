@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The parameters half of a mission split across two documents, for the
+     tests of expectb -x given more than once: their types are in
+     types.xtce, so neither is complete alone. -->
+<SpaceSystem xmlns="http://www.omg.org/spec/XTCE/20250214" name="SC">
+  <TelemetryMetaData>
+    <ParameterSet>
+      <Parameter name="Count" parameterTypeRef="/Types/CountType"/>
+    </ParameterSet>
+  </TelemetryMetaData>
+</SpaceSystem>

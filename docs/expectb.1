@@ -19,6 +19,7 @@
 .Op Fl r Ar max-retries
 .Op Fl t Ar timeout
 .Op Fl Fl var Ar name Ns = Ns Ar value ...
+.Op Fl x Ar xtce-file ...
 .Op Fl c Ar commands ...
 .Op Oo Fl f Oc Ar cmdfile
 .Ar io-type Ns Op : Ns Ar attributes
@@ -389,6 +390,22 @@ again, changing it; see
 may be given with or without its
 .Ql $ .
 This may be given more than once.
+.It Fl x Ar xtce-file , Fl Fl xtce Ns = Ns Ar xtce-file
+Read an XTCE document, whose parameters and containers the script names
+in
+.Li ${ Ns No ... Ns Li } ;
+see
+.Sx XTCE .
+It may be given more than once, for a mission split across documents,
+which are resolved together, in the order given.
+.Ar xtce-file
+.Ql -
+reads the document from standard input, which then can't give the
+script too, or be the
+.Cm stdio
+I/O object.
+A script that uses an XTCE name with no document given is a syntax
+error.
 .El
 .Sh I/O OBJECTS
 The I/O object is given by
@@ -1854,15 +1871,16 @@ Every value's room is known when the script is parsed, so working out an
 expression allocates nothing.
 Types from an XTCE document aren't supported yet.
 .Ss XTCE
-A script run by a program that gives it an XTCE document, through
+A script run with an XTCE document, given with
+.Fl x ,
+or by a program through
 .Xr libexpectb 3 ,
 can name the document's parameters and containers by their paths, in
 .Li ${ Ns No ... Ns Li } ,
 as in
-.Li ${/ICMP/SequenceNumber} .
-The
-.Nm
-command doesn't read XTCE yet.
+.Li ${/ICMP/SequenceNumber} ,
+as in
+.Dl expectb -x icmp.xtce ping.expectb fd 3
 .Bl -tag -width Ds
 .It Li ${ Ns Ar parameter Ns Li } No = Ar value ;
 sets the parameter's current value, given its type, as a typed

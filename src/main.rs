@@ -110,6 +110,18 @@ pub enum ExpectbAppError {
     )]
     StdinTwice,
 
+    #[error("Unable to read XTCE document {0}: {1}")]
+    CantReadXtce(String, io::Error),
+
+    #[error("XTCE: {0}")]
+    BadXtce(String),
+
+    #[error(
+        "Only one of the script, an XTCE document and the stdio I/O \
+         object can use standard input"
+    )]
+    XtceStdinTwice,
+
     #[error("Unknown I/O type \"{0}\"")]
     UnknownIoType(String),
 
@@ -162,6 +174,7 @@ fn expectb_app_from_args<'a>(
 ) -> Result<bool, ExpectbAppError> {
     let app = parse_cmdline(&args);
     let invocation = Invocation::from_matches(&app)?;
+    check_xtce_stdin(&app, &invocation)?;
     let input = read_script(&invocation)?;
 
     parse_and_execute(&app, &invocation, &input)
@@ -305,7 +318,15 @@ fn parse_and_execute(
         max_match_memory,
         overrides: parse_overrides(app.value_of("OVERRIDES"))?,
     };
-    let compiled = compile_script(&input, &options, &variables)?;
+    let codec = read_xtce(app)?.map(|doc| doc.codec());
+    let compiled = libexpectb::parse::compile_with_xtce(
+        input,
+        &options,
+        &libexpectb::functions::Functions::builtin(),
+        &variables,
+        codec.as_ref().map(|c| c as &dyn libexpectb::xtce::Xtce),
+    )
+    .map_err(app_error)?;
     let (cmds, budget) = (compiled.cmds, compiled.budget);
 
     for warning in budget.warnings() {
@@ -363,9 +384,85 @@ fn parse_and_execute(
         mem_alloc,
         check_allocation: true,
     };
-    let expectb = Expectb::new(io, cmds, &options)
+    let mut expectb = Expectb::new(io, cmds, &options)
         .map_err(ExpectbAppError::ExecutionFailed)?;
+    if let Some(codec) = codec {
+        expectb.set_xtce(Box::new(codec));
+    }
     run(expectb, app.is_present("INTERACT"), verbose > 0)
+}
+
+/// Check that -x - reads standard input only if nothing else does: another
+/// -x -, the script or the stdio I/O object. It is checked before
+/// anything is read, so that nothing waits on standard input first.
+///
+/// # Arguments
+///
+/// * `app`        - The parsed command line
+/// * `invocation` - Where the script comes from and the I/O object
+///
+/// # Errors
+///
+/// Returns XtceStdinTwice if standard input is asked for twice.
+fn check_xtce_stdin(
+    app: &ArgMatches,
+    invocation: &Invocation,
+) -> Result<(), ExpectbAppError> {
+    let files: Vec<&str> =
+        app.values_of("XTCE").map_or_else(Vec::new, |f| f.collect());
+    let users = files.iter().filter(|f| **f == "-").count()
+        + usize::from(invocation.cmdfile == Some("-"))
+        + usize::from(invocation.io.split(':').next() == Some("stdio"));
+    match files.contains(&"-") && users > 1 {
+        true => Err(ExpectbAppError::XtceStdinTwice),
+        false => Ok(()),
+    }
+}
+
+/// Read the XTCE documents -x and --xtce give, resolved together, as one
+/// mission split across them; "-" reads one from standard input.
+///
+/// # Arguments
+///
+/// * `app` - The parsed command line
+///
+/// # Returns
+///
+/// The documents, or None if none is given.
+///
+/// # Errors
+///
+/// Returns an error if a document can't be read or resolved.
+fn read_xtce(
+    app: &ArgMatches,
+) -> Result<Option<libexpectb_xtce::XtceDoc>, ExpectbAppError> {
+    let Some(files) = app.values_of("XTCE") else {
+        return Ok(None);
+    };
+    let files: Vec<&str> = files.collect();
+    let mut texts = Vec::with_capacity(files.len());
+    for file in &files {
+        let text = match *file {
+            "-" => {
+                let mut text = Vec::new();
+                io::stdin().read_to_end(&mut text).map(|_| text)
+            }
+            file => std::fs::read(file),
+        };
+        let name = match *file {
+            "-" => "standard input",
+            file => file,
+        };
+        texts.push(
+            text.map_err(|e| {
+                ExpectbAppError::CantReadXtce(name.to_string(), e)
+            })?,
+        );
+    }
+    let texts: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+    libexpectb_xtce::XtceDoc::read_all(&texts)
+        .map(Some)
+        .map_err(ExpectbAppError::BadXtce)
 }
 
 /// Parse the --mem-alloc value.
@@ -477,6 +574,16 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
                  I/O type and its arguments")
              .value_name("args")
              .multiple(true))
+        .arg(Arg::with_name("XTCE")
+             .help("Read an XTCE document, for the script's ${...} names; \
+                 several are resolved together, as one mission; \"-\" \
+                 reads standard input (repeatable)")
+             .value_name("file")
+             .takes_value(true)
+             .multiple_occurrences(true)
+             .number_of_values(1)
+             .short('x')
+             .long("xtce"))
         .arg(Arg::with_name("VAR")
              .help("Start the script with the variable $name set to value \
                  (repeatable)")
@@ -2784,6 +2891,104 @@ mod tests {
         assert_eq!(cmds.most_match_max(Some(10)), Some(50));
         assert_eq!(cmds.most_match_max(Some(100)), Some(100));
         assert_eq!(cmds.most_match_max(None), None);
+    }
+
+    #[test]
+    fn test_xtce_option() {
+        // -x and --xtce read XTCE documents, resolved together, for the
+        // script's ${...} names and types
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let icmp = root.join("examples/ping/icmp.xtce");
+        let settings = root.join("libexpectb/xtce/expectb.xtce");
+        let (icmp, settings) =
+            (icmp.to_str().unwrap(), settings.to_str().unwrap());
+        let dir =
+            TestDir::new(format!("expectb-xtce-option-{}", std::process::id()));
+        let output = dir.join("out");
+        let output = output.to_str().unwrap();
+        let script = "$r: /ICMP/V4/EchoRequest = { Checksum = 0; \
+            Identifier = 1; SequenceNumber = 2; \
+            Data = hex [00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f]; }; \
+            send $r;";
+        let xtce = format!("--xtce={}", settings);
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "-x",
+            icmp,
+            &xtce,
+            "-c",
+            script,
+            "file",
+            "/dev/null",
+            output,
+        ]);
+        assert!(matches!(r, Ok(true)), "{:?}", r);
+        let mut want = vec![8, 0, 0, 0, 0, 1, 0, 2];
+        want.extend(0..16u8);
+        assert_eq!(std::fs::read(output).unwrap(), want);
+        // Without one, an XTCE name is a parse error that says so
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "-n",
+            "-c",
+            script,
+            "file",
+            "/dev/null",
+            output,
+        ]);
+        let e = format!("{}", r.unwrap_err());
+        assert!(e.contains("no XTCE document was given"), "{}", e);
+        // Standard input can't give both the script and a document
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "-x",
+            "-",
+            "-f",
+            "-",
+            "file",
+            "/dev/null",
+            output,
+        ]);
+        assert!(matches!(r, Err(ExpectbAppError::XtceStdinTwice)), "{:?}", r);
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "-x",
+            "-",
+            "-c",
+            "exit success;",
+            "stdio",
+        ]);
+        assert!(matches!(r, Err(ExpectbAppError::XtceStdinTwice)), "{:?}", r);
+        // A document that can't be read, or isn't XTCE, is an error
+        let missing = dir.join("missing.xtce");
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "-x",
+            missing.to_str().unwrap(),
+            "-c",
+            "exit success;",
+            "file",
+            "/dev/null",
+            output,
+        ]);
+        assert!(
+            matches!(r, Err(ExpectbAppError::CantReadXtce(_, _))),
+            "{:?}",
+            r
+        );
+        let bad = dir.join("bad.xtce");
+        std::fs::write(&bad, "not XTCE").unwrap();
+        let r = super::expectb_app_from_args(vec![
+            "expectb",
+            "-x",
+            bad.to_str().unwrap(),
+            "-c",
+            "exit success;",
+            "file",
+            "/dev/null",
+            output,
+        ]);
+        assert!(matches!(r, Err(ExpectbAppError::BadXtce(_))), "{:?}", r);
     }
 
     #[test]

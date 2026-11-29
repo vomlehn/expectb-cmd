@@ -17,6 +17,8 @@ fallible_collections = "0.4.4"
 lazy_static = "1.4.0"
 libc = "0.2.111"
 libexpectb = { path = "../libexpectb" }
+# For -x: reads XTCE, with tcs-xtce from a checkout beside expectb's
+libexpectb-xtce = { path = "../libexpectb/xtce" }
 nix = "0.24.0"
 regex = "1"
 termios = "0.3.3"

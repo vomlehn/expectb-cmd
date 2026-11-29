@@ -203,9 +203,9 @@ keeps of what came, for its value, its captures and the names its
 clauses bind, when its pattern has no longest match, as
 .Xr expect 1 Ns 's
 .Ic match_max
-does: beyond it, the oldest bytes are dropped, and
-.Fn truncated
-says so.
+does: when more comes with nothing matched, the command is cut short
+by an overrun; see
+.Ic expect .
 .Ar size
 is in bytes, and may end in
 .Ql K
@@ -702,7 +702,7 @@ pack-entry       ::= word "=" item+ ";"
                    | word "=" "{" pack-entry* "}" ";"
 block            ::= "{" command* "}"
 extra-clause     ::= try-clause
-                   | ( "timeout" | "eof" ) [ bound-name ] block
+                   | ( "timeout" | "eof" | "overrun" ) [ bound-name ] block
 type             ::= word
                    | "[" type ";" number "]"
 decl-type        ::= [ "/" ] word ( "/" word )*
@@ -724,7 +724,7 @@ call-arg         ::= item+
 call-args        ::= [ call-arg ( "," call-arg )* ]
 else-part        ::= "else" block
                    | "else" "if" item+ block [ else-part ]
-item             ::= string | name | "timeout" | "eof" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
+item             ::= string | name | "timeout" | "eof" | "overrun" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
                    | ( "hex" | "dec" | "bin" ) "[" digits* "]"
                    | "." word
                    | "as" type
@@ -750,7 +750,7 @@ atom             ::= ( "hex" | "dec" | "bin" ) "[" expect-byte* "]"
                    | "(" expect-expr ")"
 expect-byte      ::= digits [ ":" digits ]
                    | digits "-" digits
-match-end        ::= ( "timeout" | "eof" | "otherwise" ) [ bound-name ] block
+match-end        ::= ( "timeout" | "eof" | "overrun" | "otherwise" ) [ bound-name ] block
 bound-name       ::= "(" name ")"
 try-clause       ::= "try" bound-name expect-expr "{" command* "}"
 control-argument ::= [ "-" ] number
@@ -889,7 +889,7 @@ Wait for input that matches
 and consume it; see
 .Sx MATCHING .
 If the input doesn't match, or doesn't arrive before the command is cut
-short,
+short, by a timeout, the end of the input or an overrun,
 .Nm
 prints an error showing the pattern and the last bytes looked at, up to
 256 of them, and exits with a failure status.
@@ -927,23 +927,38 @@ a positive whole number, or numbers, operators and variables given to
 the script in parentheses, as
 .Li max (4 * 1024) ,
 is the most the command keeps of what came,
-for its value, its captures and the names its clauses bind: beyond it,
-the oldest bytes are dropped, and
-.Fn truncated
-says so, as
+for its value, its captures and the names its clauses bind, as
 .Xr expect 1 Ns 's
 .Ic match_max
-does.
-Without it, a pattern with a longest match keeps all it matches, and
-one without keeps up to
+is.
+When a byte comes that would make what came more than that, with
+nothing matched, the command is cut short by an
+.Em overrun ,
+as a timeout cuts it short: a match already made wins, and otherwise
+the command gets what came, all of it, as a value of the kind
+.Cm overrun ,
+and the byte that overran is left for the next command.
+It tells a script that the other end sent more than it expected, as
+.Xr expect 1 Ns 's
+.Cm full_buffer
+pattern does, where
+.Xr expect 1
+without one drops the oldest bytes and goes on.
+Without
+.Ic max ,
+a pattern searched for, or one with no longest match, can take up to
 .Fl Fl match-max ,
-2000 bytes unless set.
+or
+.Cm config match_max ,
+2000 bytes unless set, while one anchored with
+.Ql ^
+that has a longest match can't overrun.
 .Ic max unbounded
-keeps everything, however long.
+never overruns, and keeps everything, however long.
 Each option may be given once, in any order, and all apply to
 .Ic match
 too.
-.It Ic match Oo Ar options Oc No { Ic try Ns \&( Ns Ar $name Ns \&) Ar pattern No { Ar commands No } ... Oo Ic timeout Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic eof Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic otherwise Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc }
+.It Ic match Oo Ar options Oc No { Ic try Ns \&( Ns Ar $name Ns \&) Ar pattern No { Ar commands No } ... Oo Ic timeout Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic eof Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic overrun Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic otherwise Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc }
 Wait for input that some
 .Ic try Ns 's
 pattern matches, then execute the commands of the first
@@ -960,24 +975,30 @@ a
 .Ic timeout
 clause runs in place of
 .Ic otherwise ,
-and at the end of the input an
+at the end of the input an
 .Ic eof
+clause does, and on an overrun, more coming than its
+.Ic max
+with nothing matched, an
+.Ic overrun
 clause does, as
 .Xr expect 1 Ns 's
-.Cm timeout
-and
+.Cm timeout ,
 .Cm eof
+and
+.Cm full_buffer
 patterns do;
 .Ic otherwise
 is then
 .Xr expect 1 Ns 's
 .Cm default .
-These three come after the tries, each at most once, in any order.
+These four come after the tries, each at most once, in any order.
 Each may name what the match took in, as
 .Li timeout($t) { ... } ,
 binding it for its commands as a value of the kind
 .Cm timeout ,
-.Cm eof
+.Cm eof ,
+.Cm overrun
 or
 .Cm nomatch ,
 which
@@ -1019,7 +1040,7 @@ has been run, which keeps the time already used, as
 .Fl continue_timer
 does.
 Anywhere else it is a syntax error.
-.It Ic expect_before No { Oo Ic try Ns \&( Ns Ar $name Ns \&) Ar pattern No { Ar commands No } ... Oc Oo Ic timeout Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic eof Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc }
+.It Ic expect_before No { Oo Ic try Ns \&( Ns Ar $name Ns \&) Ar pattern No { Ar commands No } ... Oc Oo Ic timeout Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic eof Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc Oo Ic overrun Oo \&( Ns Ar $name Ns \&) Oc No { Ar commands No } Oc }
 Add the tries to every following
 .Ic expect
 and
@@ -1033,19 +1054,22 @@ replaces them; an empty one removes them.
 A try that wins runs its commands, and the command it was added to counts
 as satisfied.
 The
-.Ic timeout
-and
+.Ic timeout ,
 .Ic eof
+and
+.Ic overrun
 clauses run when nothing matched and the command was cut short by the
-timeout or the reads running out, or by the end of the input.
+timeout or the reads running out, by the end of the input, or by an
+overrun.
 As in
 .Xr expect 1 ,
 the order is
 .Ic expect_before Ns 's
 clause, then the command's own
-.Ic timeout
+.Ic timeout ,
+.Ic eof
 or
-.Ic eof ,
+.Ic overrun ,
 then its
 .Ic otherwise ,
 then
@@ -1416,9 +1440,10 @@ see
 .Sx Expressions .
 Bytes are equal when they are the same bytes; a value of kind
 .Cm nomatch ,
-.Cm timeout
-or
+.Cm timeout ,
 .Cm eof
+or
+.Cm overrun
 equals only the word for its kind; numbers compare as numbers.
 Pieces joined are compared in parentheses, as
 .Li if ($a \(dqllo\(dq) == \(dqhello\(dq { ... } .
@@ -1441,9 +1466,13 @@ keeps in
 .Fn truncated name ,
 which gives
 .Cm true
-if the name's value lost its oldest bytes to a
-.Ic max ,
-and
+if the name's value lost its oldest bytes, as the name of an
+.Ic expect_before
+or
+.Ic expect_after
+clause can, which keeps to the default
+.Ic max
+whatever the command's, and
 .Cm false
 if not;
 .Fn timestamp
@@ -1614,7 +1643,11 @@ when every pattern failed,
 .Cm timeout ,
 when the time or the reads ran out, or
 .Cm eof ,
-when the input ended, each with the bytes that came, which
+when the input ended, or
+.Cm overrun ,
+when more came than the command's
+.Ic max ,
+each with the bytes that came, which
 .Fn received value
 gives.
 Unlike a bare
@@ -1622,20 +1655,18 @@ Unlike a bare
 an assigned one doesn't fail when nothing matches.
 A pattern with no longest match, such as
 .Ql .*? hex [0d 0a] ,
-keeps at most the command's
+matches at most the command's
 .Ic max ,
 or
-.Fl Fl match-max ,
-the newest bytes, as
+.Cm config match_max ,
+before it overruns, as
 .Xr expect 1
 keeps at most
 .Ic match_max ;
-.Fn truncated name
-says whether bytes were dropped, and
 .Ic max unbounded ,
 as in
 .Li $line = expect max unbounded .*? hex [0d 0a]; ,
-keeps them all.
+takes a line of any length.
 A value copied from a truncated one, or joined from one, is truncated
 too.
 .Pp

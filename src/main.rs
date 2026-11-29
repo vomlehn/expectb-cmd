@@ -1462,6 +1462,48 @@ mod tests {
 
     use super::{compile, ExpectbAppError, Invocation};
 
+    /// A directory of a test's own, under the system's temporary
+    /// directory, removed when it is dropped, so that a test that fails
+    /// leaves nothing behind.
+    struct TestDir {
+        /// The directory
+        path: std::path::PathBuf,
+    }
+
+    impl TestDir {
+        /// Make an empty directory for a test, removing any a test that
+        /// ran before with the same name left.
+        ///
+        /// # Arguments
+        ///
+        /// * `name` - The directory's name, unique to the test
+        ///
+        /// # Returns
+        ///
+        /// The directory.
+        fn new(name: String) -> TestDir {
+            let path = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            TestDir { path }
+        }
+    }
+
+    // A test's directory is used as the path it is
+    impl std::ops::Deref for TestDir {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
     // Compile input and return the commands as a string
     fn compile_to_string_unresolved(input: &str) -> String {
         // Bind every name the snippets use first, so that they resolve
@@ -1682,8 +1724,9 @@ mod tests {
 
     #[test]
     fn test_read_script() {
-        let path = std::env::temp_dir()
-            .join(format!("expectb-test-{}", std::process::id()));
+        let dir =
+            TestDir::new(format!("expectb-read-script-{}", std::process::id()));
+        let path = dir.join("script");
         std::fs::write(&path, "exit success;\n").unwrap();
         let inv = Invocation {
             commands: vec!["print \"a\";", "break;"],
@@ -1692,7 +1735,6 @@ mod tests {
             io_args: vec![],
         };
         let script = super::read_script(&inv);
-        std::fs::remove_file(&path).unwrap();
         assert_eq!(script.unwrap(), "print \"a\";\nbreak;\nexit success;\n");
 
         let inv = Invocation {
@@ -2043,22 +2085,23 @@ mod tests {
                 .to_string(),
             "$l = expect within 2 max 80 .*? hex [0a];"
         );
-        // Beyond its max, the oldest bytes are dropped, and truncated says
-        // so; received passes it on
-        let script = "$l = expect max 4 .*? \"z\"; $t = call truncated($l); \
-            $r = call received($l); $u = call truncated($r); \
-            send $l; if $t { send hex [01]; } if $u { send hex [02]; }";
+        // More than its max with nothing matched is an overrun, which
+        // keeps what came, all of it; the byte that overran is left
+        let script = "$l = expect max 4 .*? \"z\"; \
+            if $l == overrun { send \"o\"; } $t = call truncated($l); \
+            if $t { send \"t\"; } $r = call received($l); send $r; \
+            $n = expect hex [65]; send $n;";
         let r = run(script, vec![Some(b"abcdefz")]);
         assert!(r.result.is_ok(), "{:?}", r.result);
-        assert_eq!(r.output, b"defz\x01\x02");
-        let r = run(script, vec![Some(b"abz")]);
-        assert_eq!(r.output, b"abz");
-        // A value that is copied keeps its mark, and one made anew loses it
-        let script = "$l = expect max 2 .*? \"z\"; $c = $l; \
-            $t = call truncated($c); $l = \"x\"; $u = call truncated($l); \
-            if $t { send hex [01]; } if !$u { send hex [02]; }";
-        let r = run(script, vec![Some(b"abz")]);
-        assert_eq!(r.output, vec![1, 2], "{:?}", r.result);
+        assert_eq!(r.output, b"oabcde");
+        let r = run(script, vec![Some(b"abz"), Some(b"e")]);
+        assert_eq!(r.output, b"abze", "{:?}", r.result);
+        // So with a max no match is cut short, even anchored with ^
+        let r = run(
+            "$l = expect max 2 ^ \"abc\"; if $l == overrun { send \"o\"; }",
+            vec![Some(b"abc")],
+        );
+        assert_eq!(r.output, b"o", "{:?}", r.result);
         assert!(compile("$t = call truncated(\"x\");").is_err());
         assert!(compile("$r = call received();").is_err());
     }
@@ -2412,9 +2455,8 @@ mod tests {
     #[test]
     fn test_assignments_without_allocating() {
         // Assignments and captures, checked under parsing-only, on a file
-        let dir = std::env::temp_dir()
-            .join(format!("expectb-assign-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir =
+            TestDir::new(format!("expectb-assign-{}", std::process::id()));
         let input = dir.join("in");
         let output = dir.join("out");
         std::fs::write(&input, "hello\ny\n").unwrap();
@@ -2437,7 +2479,6 @@ mod tests {
             std::fs::read(&output).unwrap(),
             b"y\nab,abhello\ny\n".to_vec()
         );
-        std::fs::remove_dir_all(&dir).unwrap();
         // A capture with no longest length can't have its buffer made
         let mut wrong = Vec::new();
         compile("$l = expect max unbounded .*? hex [0a];")
@@ -2485,9 +2526,8 @@ mod tests {
         // However much comes before a match, a capture of a pattern with a
         // longest match needs only room for it, checked under
         // parsing-only, on a file, with a window far smaller than the scan
-        let dir = std::env::temp_dir()
-            .join(format!("expectb-search-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir =
+            TestDir::new(format!("expectb-search-{}", std::process::id()));
         let input = dir.join("in");
         let output = dir.join("out");
         let mut text = vec![b'.'; 5000];
@@ -2496,7 +2536,7 @@ mod tests {
         let r = super::expectb_app_from_args(vec![
             "expectb",
             "--mem-alloc=parsing-only",
-            "--match-max=4",
+            "--match-max=8000",
             "-m",
             "64",
             "-c",
@@ -2508,16 +2548,14 @@ mod tests {
         ]);
         assert!(matches!(r, Ok(true)), "{:?}", r);
         assert_eq!(std::fs::read(&output).unwrap(), b"Password:!".to_vec());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_truncating_without_allocating() {
-        // Dropping the oldest bytes beyond --match-max, a block at a time,
-        // allocates nothing, checked under parsing-only, on a file
-        let dir = std::env::temp_dir()
-            .join(format!("expectb-trunc-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // An overrun beyond --match-max, again and again, allocates
+        // nothing, checked under parsing-only, on a file; the byte that
+        // overran is left for the next command
+        let dir = TestDir::new(format!("expectb-trunc-{}", std::process::id()));
         let input = dir.join("in");
         let output = dir.join("out");
         std::fs::write(&input, "0123456789abcdefghijz\nxy").unwrap();
@@ -2526,16 +2564,19 @@ mod tests {
             "--mem-alloc=parsing-only",
             "--match-max=4",
             "-c",
-            "config log_user = false; $k = expect .*? \"z\"; \
-             $t = call truncated($k); send $k; if $t { send \"!\"; } \
+            "config log_user = false; loop { $k = expect .*? \"z\"; \
+             if $k != overrun { send $k; break; } \
+             $g = call received($k); send $g \"|\"; } \
              match { try($_) .*? \"q\" { } eof($e) { $g = call received($e); send $g; } }",
             "file",
             input.to_str().unwrap(),
             output.to_str().unwrap(),
         ]);
         assert!(matches!(r, Ok(true)), "{:?}", r);
-        assert_eq!(std::fs::read(&output).unwrap(), b"hijz!\nxy".to_vec());
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"0123|4567|89ab|cdef|ghij|z\nxy".to_vec()
+        );
         // With no default limit, what relies on it is refused
         let e = super::expectb_app_from_args(vec![
             "expectb",
@@ -2558,9 +2599,7 @@ mod tests {
         // Patterns that use names, expect_before, peek, loop values,
         // calls, comparisons and prints of several pieces, and settings,
         // checked under parsing-only, on a file
-        let dir = std::env::temp_dir()
-            .join(format!("expectb-rest-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new(format!("expectb-rest-{}", std::process::id()));
         let input = dir.join("in");
         let output = dir.join("out");
         let log = dir.join("log");
@@ -2599,7 +2638,6 @@ mod tests {
         // two-byte CRC
         assert_eq!(out.len(), 11, "{:?}", out);
         assert_eq!(&out[..9], b"abhe!yes\n");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2659,9 +2697,8 @@ mod tests {
 
     #[test]
     fn test_log_file() {
-        let dir = std::env::temp_dir()
-            .join(format!("expectb-log-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir =
+            TestDir::new(format!("expectb-log-test-{}", std::process::id()));
         let log = dir.join("log");
         let script = format!(
             "config log_user = false; config log_all = true; \
@@ -2672,14 +2709,12 @@ mod tests {
         let r = run(&script, vec![Some(b"hi"), Some(b"x")]);
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(std::fs::read(&log).unwrap(), b"hi");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_log_options() {
-        let dir = std::env::temp_dir()
-            .join(format!("expectb-log-options-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir =
+            TestDir::new(format!("expectb-log-options-{}", std::process::id()));
         let log = dir.join("log");
         std::fs::write(&log, b"old ").unwrap();
         // What is read is logged as log_user shows it, unless log_all;
@@ -2705,7 +2740,6 @@ mod tests {
         assert!(r.result.is_ok(), "{:?}", r.result);
         assert_eq!(r.output, b"y");
         assert_eq!(std::fs::read(&log).unwrap(), b"new");
-        std::fs::remove_dir_all(&dir).unwrap();
         // With no log, send_log writes nothing, and isn't an error
         let r = run("send_log \"x\";", vec![]);
         assert!(r.result.is_ok(), "{:?}", r.result);
@@ -2723,11 +2757,12 @@ mod tests {
         // config match_max sets the default max of what an expect keeps
         let r = run(
             "config match_max = 3; $m = config match_max; \
-             if $m == 3 { send \"y\"; } $x = expect .*? \"z\"; send $x;",
+             if $m == 3 { send \"y\"; } $x = expect .*? \"z\"; \
+             if $x == overrun { $r = call received($x); send $r; }",
             vec![Some(b"abcdez")],
         );
         assert!(r.result.is_ok(), "{:?}", r.result);
-        assert_eq!(r.output, b"ydez");
+        assert_eq!(r.output, b"yabc");
         for script in ["config match_max = 10;", "config match_max = none;"] {
             assert_eq!(compile_to_string(script), script);
         }
@@ -2749,6 +2784,63 @@ mod tests {
         assert_eq!(cmds.most_match_max(Some(10)), Some(50));
         assert_eq!(cmds.most_match_max(Some(100)), Some(100));
         assert_eq!(cmds.most_match_max(None), None);
+    }
+
+    #[test]
+    fn test_overrun() {
+        // A match takes its overrun clause when more than its max comes
+        // with nothing matched, with what came; the byte that overran is
+        // left for the next command
+        let script = "match max 3 { try($_) .*? \"z\" { send \"m\"; } \
+            overrun($o) { $r = call received($o); send \"o\" $r; } \
+            otherwise { send \"n\"; } } $n = expect hex [64]; send $n;";
+        let r = run(script, vec![Some(b"abcdz")]);
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"oabcd");
+        let r = run(script, vec![Some(b"abz"), Some(b"d")]);
+        assert_eq!(r.output, b"md", "{:?}", r.result);
+        // With no overrun clause, otherwise runs, as for a timeout
+        let r = run(
+            "match max 2 { try($_) .*? \"z\" {} otherwise { send \"n\"; } }",
+            vec![Some(b"abcz")],
+        );
+        assert_eq!(r.output, b"n", "{:?}", r.result);
+        // A plain expect fails
+        let r = run("expect max 2 .*? \"z\";", vec![Some(b"abcz")]);
+        assert!(
+            matches!(
+                r.result,
+                Err(ExpectbExecutorError::ExpectOverrun(_, 2, _))
+            ),
+            "{:?}",
+            r.result
+        );
+        // The default max applies to a pattern that is searched for
+        let r = run(
+            "config match_max = 2; $x = expect \"z\"; \
+             if $x == overrun { send \"o\"; }",
+            vec![Some(b"abcz")],
+        );
+        assert_eq!(r.output, b"o", "{:?}", r.result);
+        // expect_before and expect_after may give an overrun clause
+        let r = run(
+            "expect_before { overrun { send \"b\"; } } \
+             expect max 2 .*? \"z\";",
+            vec![Some(b"abcz")],
+        );
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert_eq!(r.output, b"b");
+        assert!(compile("match { try($_) \"a\" {} overrun {} overrun {} }")
+            .is_err());
+        assert!(compile("expect_after { overrun {} overrun {} }").is_err());
+        for script in [
+            "match max 3 { try($_) hex [61] {} overrun($o) {} }",
+            "expect_before { overrun { exit failure; } }",
+            "if $x == overrun { exit failure; }",
+        ] {
+            let script = format!("$x = hex [00]; {}", script);
+            assert_eq!(compile_to_string(&script), script);
+        }
     }
 
     #[test]
@@ -3267,9 +3359,7 @@ mod tests {
 
     #[test]
     fn test_expressions_without_allocating() {
-        let dir = std::env::temp_dir()
-            .join(format!("expectb-expr-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new(format!("expectb-expr-{}", std::process::id()));
         let output = dir.join("out");
         let script = EXPRESSIONS
             .0
@@ -3286,7 +3376,6 @@ mod tests {
         ]);
         assert!(matches!(r, Ok(true)), "{:?}", r);
         assert_eq!(std::fs::read(&output).unwrap(), EXPRESSIONS.1);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

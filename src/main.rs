@@ -441,7 +441,7 @@ fn check_xtce_stdin(
 /// Returns an error if a document can't be read or resolved.
 fn read_xtce(
     app: &ArgMatches,
-) -> Result<Option<libexpectb_xtce::XtceDoc>, ExpectbAppError> {
+) -> Result<Option<libexpectb::xtce::XtceDoc>, ExpectbAppError> {
     let Some(files) = app.values_of("XTCE") else {
         return Ok(None);
     };
@@ -466,7 +466,7 @@ fn read_xtce(
         );
     }
     let texts: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
-    libexpectb_xtce::XtceDoc::read_all(&texts)
+    libexpectb::xtce::XtceDoc::read_all(&texts)
         .map(Some)
         .map_err(ExpectbAppError::BadXtce)
 }

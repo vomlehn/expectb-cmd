@@ -38,6 +38,28 @@ fn run_example(example: &str, dir: &TestDir) -> Terminal {
     )
 }
 
+/// Give the path of run-on-pty, an example of this crate, which cargo
+/// test builds beside the tests, in target/debug/examples.
+///
+/// # Returns
+///
+/// The path, as text.
+///
+/// # Panics
+///
+/// If it hasn't been built, as when only some of the tests were built.
+fn run_on_pty() -> String {
+    let path = std::path::Path::new(expectb())
+        .with_file_name("examples")
+        .join("run-on-pty");
+    assert!(
+        path.exists(),
+        "{} isn't built: run cargo build --example run-on-pty",
+        path.display()
+    );
+    path.to_string_lossy().into_owned()
+}
+
 /// Run expectb at a terminal, talking to a program that run-on-pty starts
 /// on a pseudo-terminal of its own and gives expectb as file descriptor 3.
 ///
@@ -51,7 +73,8 @@ fn run_example(example: &str, dir: &TestDir) -> Terminal {
 ///
 /// The terminal expectb runs at.
 fn on_pty(program: &[&str], before: &[&str]) -> Terminal {
-    let mut argv = vec![env!("CARGO_BIN_EXE_run-on-pty")];
+    let run_on_pty = run_on_pty();
+    let mut argv = vec![run_on_pty.as_str()];
     argv.extend_from_slice(program);
     argv.push("--");
     argv.push(expectb());

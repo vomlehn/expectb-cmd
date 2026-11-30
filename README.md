@@ -22,7 +22,7 @@ parsing, matching and I/O; this crate is the command line around it.
 | Path | What it is |
 |---|---|
 | `src/main.rs` | the `expectb` command: its options, opening the I/O object, reading XTCE documents with `-x`, and reporting warnings, errors and the exit status |
-| `src/bin/run-on-pty.rs` | `run-on-pty`, which starts a program on a pseudo-terminal and runs a command, such as expectb, with the terminal's other side as file descriptor 3 |
+| `examples/run-on-pty.rs` | `run-on-pty`, for the tests and examples, not installed: it starts a program on a pseudo-terminal and runs a command, such as expectb, with the terminal's other side as file descriptor 3 |
 | `docs/expectb.1` | the manual page: the options, the I/O types and the script language |
 | `tests/` | tests that run the command from outside, some at a pseudo-terminal |
 
@@ -35,10 +35,8 @@ packaging: `cargo build -p expectb` there builds `target/debug/expectb`.
 
 - [libexpectb](https://crates.io/crates/libexpectb): the library this
   command is built on, which parses and runs the scripts.
-- [libexpectb-xtce](https://crates.io/crates/libexpectb-xtce): the XTCE
-  support `-x` reads documents with.
 - [tcs-xtce](https://crates.io/crates/tcs-xtce): the XTCE compiler, whose
-  run-time codec libexpectb-xtce uses.
+  run-time codec libexpectb reads the documents `-x` names with.
 - [expectb on PyPI](https://pypi.org/project/expectb/): the same scripts
   run from Python.
 - [TCSpecial](https://vomlehn.github.io/tcspecial/): flight software that

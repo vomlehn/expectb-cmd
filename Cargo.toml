@@ -8,8 +8,6 @@ description = """\
 Run scripts that hold byte-level conversations over sockets, serial \
 lines, pipes and other I/O, as expect(1) does, to test protocols"""
 readme = "README.md"
-# run-on-pty is built beside it, for tests and examples
-default-run = "expectb"
 # Not published on crates.io: expectb is used from its checkout.
 publish = false
 
@@ -21,7 +19,5 @@ clap = "3.2.8"
 dns-lookup = "1.0.7"
 libc = "0.2.111"
 libexpectb = { path = "../libexpectb" }
-# For -x: reads XTCE, with tcs-xtce from a checkout beside expectb's
-libexpectb-xtce = { path = "../libexpectb/xtce" }
 nix = "0.24.0"
 thiserror = "1"

@@ -188,7 +188,7 @@ fn test_varying_packets_under_parsing_only() {
     assert!(stderr.contains("none while it ran"), "{}", stderr);
 }
 
-/// The XTCE of the CCSDS-like packets libexpectb-xtce's tests use, among
+/// The XTCE of the CCSDS-like packets libexpectb's XTCE tests use, among
 /// them Event, whose size varies.
 ///
 /// # Returns

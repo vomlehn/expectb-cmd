@@ -657,11 +657,12 @@ its program exits.
 .Nm
 closes only its own copies of the descriptors.
 .Nm run-on-pty ,
-which
-.Ic cargo build
-builds beside
-.Nm
-in the source, does this:
+an example in the source, for the tests and examples, which isn't
+installed, and which
+.Ic cargo build --example run-on-pty
+builds in
+.Pa target/debug/examples ,
+does this:
 .Dl run-on-pty ./fake-login -- expectb --var host=h rlogin.expectb fd 3
 .It Cm fifo
 A FIFO carries data one way only, so there are two: input is read from

@@ -187,3 +187,137 @@ fn test_varying_packets_under_parsing_only() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello\n\n");
     assert!(stderr.contains("none while it ran"), "{}", stderr);
 }
+
+/// The XTCE of the CCSDS-like packets libexpectb-xtce's tests use, among
+/// them Event, whose size varies.
+///
+/// # Returns
+///
+/// The path of packets.xtce, as text.
+fn packets_xtce() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../libexpectb/xtce/packets.xtce")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// An Event packet, APID 2, whose size is that of its note.
+///
+/// # Arguments
+///
+/// * `note` - The note it carries, at most 255 bytes
+///
+/// # Returns
+///
+/// The packet's bytes: its header, its NoteSize and its note.
+fn event(note: &[u8]) -> Vec<u8> {
+    let mut p = vec![0x00, 0x02, 0x00, note.len() as u8 + 1];
+    p.push(note.len() as u8);
+    p.extend_from_slice(note);
+    p
+}
+
+/// An Hk packet, APID 1, of fixed size: a Temp of 21, an Uptime of 7,
+/// Volts of 24.0 and the Heater on.
+const HK: [u8; 15] = [
+    0x00, 0x01, 0x00, 0x0b, 0x00, 0x15, 0x07, 0x00, 0x00, 0x00, 0x41, 0xc0,
+    0x00, 0x00, 0x01,
+];
+
+/// The script the socket tests run: it matches Events and Hks until the
+/// input ends or nothing comes for a second, printing each.
+const PACKET_SCRIPT: &str = "config log_user = false; space_system ${/S} { \
+     loop { match within 1 { \
+     try($e) ^ ${Event} { println \"Event [\" text($e.Note) \"]\"; } \
+     try($h) ^ ${Hk} { println \"Hk\"; } \
+     otherwise($o) { println \"nomatch\"; } \
+     timeout { break; } eof { println \"eof\"; break; } } } }";
+
+#[test]
+fn test_varying_packets_over_tcp() {
+    // A device on a TCP connection sends packets whose size varies, back
+    // to back with one that doesn't, three bytes to a write, so that a
+    // packet comes in pieces across reads; then one it doesn't finish
+    // before it closes the connection
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let device = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut stream = event(b"hello");
+        stream.extend_from_slice(&HK);
+        stream.extend(event(b""));
+        stream.extend(event(b"world"));
+        stream.extend_from_slice(&event(b"cut short")[..7]);
+        for piece in stream.chunks(3) {
+            conn.write_all(piece).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let packets = packets_xtce();
+    let script = format!("{} ", PACKET_SCRIPT);
+    let out = run(
+        &[
+            "-v",
+            "-x",
+            &packets,
+            "-c",
+            &script,
+            "socket:inet,stream,tcp",
+            &addr,
+        ],
+        b"",
+    );
+    device.join().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}", stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Event [hello]\nHk\nEvent []\nEvent [world]\neof\n"
+    );
+    assert!(stderr.contains("none while it ran"), "{}", stderr);
+}
+
+#[test]
+fn test_varying_packets_over_udp() {
+    // A device on a UDP socket answers a request with datagrams, each
+    // meant as one packet: those whose measured length is their own are
+    // packets, and one a byte longer or cut short isn't
+    let device = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = device.local_addr().unwrap().to_string();
+    device.set_read_timeout(Some(WAIT)).unwrap();
+    let device = std::thread::spawn(move || {
+        let mut request = [0u8; 16];
+        let (n, from) = device.recv_from(&mut request).unwrap();
+        assert_eq!(&request[..n], &[0x01]);
+        let mut longer = event(b"hello");
+        longer.push(0x99);
+        let short = &event(b"hello")[..6];
+        let datagrams: [&[u8]; 5] =
+            [&event(b"hello"), &longer, &HK, short, &event(b"world")];
+        for d in datagrams {
+            device.send_to(d, from).unwrap();
+        }
+    });
+    let packets = packets_xtce();
+    let script = PACKET_SCRIPT.replacen("{ loop", "{ send 0x[01]; loop", 1);
+    let out = run(
+        &[
+            "-v",
+            "-x",
+            &packets,
+            "-c",
+            &script,
+            "socket:inet,dgram,udp",
+            &addr,
+        ],
+        b"",
+    );
+    device.join().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}", stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Event [hello]\nnomatch\nHk\nnomatch\nEvent [world]\n"
+    );
+    assert!(stderr.contains("none while it ran"), "{}", stderr);
+}

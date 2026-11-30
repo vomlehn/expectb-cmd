@@ -15,7 +15,9 @@
 
 mod common;
 
-use common::{examples, expectb, runners, Terminal, TestDir};
+use common::{
+    examples, expectb, logged, responder_log, runners, Terminal, TestDir,
+};
 
 /// Run an example against the responder, which run-on-pty starts on a
 /// pseudo-terminal, as an expect(1) script would spawn it.
@@ -31,7 +33,7 @@ use common::{examples, expectb, runners, Terminal, TestDir};
 fn run_example(example: &str, dir: &TestDir) -> Terminal {
     let script = examples().join(format!("{}.expectb", example));
     let responder = runners().join("responder.py");
-    let log = dir.log();
+    let log = responder_log(&dir);
     on_pty(
         &["python3", responder.to_str().unwrap(), example, &log],
         &[script.to_str().unwrap()],
@@ -102,7 +104,7 @@ fn check_example(example: &str, shown: &[&str]) -> String {
     }
     let status = terminal.finish();
     assert_eq!(status, 0, "the terminal showed:\n{}", terminal.transcript());
-    dir.logged()
+    logged(&dir)
 }
 
 #[test]
@@ -161,7 +163,7 @@ fn secure_telnet() {
     assert_eq!(status, 0, "the terminal showed:\n{}", terminal.transcript());
     // Echo was off while the password was typed
     assert!(!terminal.transcript().contains("hunter2"));
-    let log = dir.logged();
+    let log = logged(&dir);
     assert!(log.contains("received b'hunter2\\n'"), "{}", log);
 }
 

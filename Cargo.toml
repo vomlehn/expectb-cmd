@@ -21,3 +21,7 @@ libc = "0.2.111"
 libexpectb = { path = "../libexpectb" }
 nix = "0.24.0"
 thiserror = "1"
+
+# The tests share libexpectb's test helpers, such as TestDir
+[dev-dependencies]
+libexpectb = { path = "../libexpectb", features = ["test-util"] }

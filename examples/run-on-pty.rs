@@ -19,13 +19,13 @@
 //! killed; until then the terminal stays open, so that program can still
 //! read what it was sent last.
 
-use std::fs::File;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{exit, Child, Command, ExitStatus, Stdio};
+use std::process::{exit, Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use nix::fcntl::{fcntl, FcntlArg, FdFlag};
+#[path = "../pty/spawn.rs"]
+mod spawn;
 
 /// The descriptor command gets the terminal's other side as.
 const COMMAND_FD: RawFd = 3;
@@ -94,19 +94,8 @@ fn split_args(args: &[String]) -> Option<(&[String], &[String])> {
 /// Returns a message if the pseudo-terminal can't be made or either can't
 /// be started.
 fn run(program: &[String], command: &[String]) -> Result<ExitStatus, String> {
-    let pty = nix::pty::openpty(None, None)
-        .map_err(|e| format!("can't make a pseudo-terminal: {}", e))?;
-    // SAFETY: openpty() gave both descriptors, which nothing else owns
-    let (other, terminal) = unsafe {
-        (File::from_raw_fd(pty.master), File::from_raw_fd(pty.slave))
-    };
-    // Neither side goes to a child unless it is given to it
-    for fd in [other.as_raw_fd(), terminal.as_raw_fd()] {
-        fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
-            .map_err(|e| format!("can't set up the pseudo-terminal: {}", e))?;
-    }
-
-    let mut program_child = start_program(program, &terminal)?;
+    let (other, terminal) = spawn::open()?;
+    let mut program_child = spawn::start(program, &terminal)?;
     drop(terminal);
 
     let status = run_command(command, other.as_raw_fd());
@@ -115,50 +104,6 @@ fn run(program: &[String], command: &[String]) -> Result<ExitStatus, String> {
     stop_program(&mut program_child);
     drop(other);
     status
-}
-
-/// Start a program on a pseudo-terminal, as the leader of a session of its
-/// own with the terminal as its controlling terminal.
-///
-/// # Arguments
-///
-/// * `program`  - The program and its arguments
-/// * `terminal` - The terminal's side for the program
-///
-/// # Returns
-///
-/// The running program.
-///
-/// # Errors
-///
-/// Returns a message if it can't be started.
-fn start_program(program: &[String], terminal: &File) -> Result<Child, String> {
-    let stdio = || -> Result<Stdio, String> {
-        terminal
-            .try_clone()
-            .map(Stdio::from)
-            .map_err(|e| format!("can't set up the pseudo-terminal: {}", e))
-    };
-    let mut command = Command::new(&program[0]);
-    command
-        .args(&program[1..])
-        .stdin(stdio()?)
-        .stdout(stdio()?)
-        .stderr(stdio()?);
-    // SAFETY: between fork and exec, only async-signal-safe calls are
-    // made: setsid, and ioctl to take the terminal as the controlling one
-    unsafe {
-        command.pre_exec(|| {
-            nix::unistd::setsid().map_err(std::io::Error::from)?;
-            if libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    command
-        .spawn()
-        .map_err(|e| format!("{}: {}", program[0], e))
 }
 
 /// Run the command with the terminal's other side as descriptor 3, and

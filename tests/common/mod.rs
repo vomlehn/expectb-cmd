@@ -7,11 +7,13 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::unix::io::{AsRawFd, FromRawFd};
-use std::os::unix::process::CommandExt;
+use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::time::{Duration, Instant};
+
+#[path = "../../pty/spawn.rs"]
+mod spawn;
 
 /// The longest a test waits for what it is looking for. The examples keep
 /// expect(1)'s ten-second timeout, which uart-speed waits through.
@@ -46,59 +48,32 @@ pub fn expectb() -> &'static str {
     env!("CARGO_BIN_EXE_expectb")
 }
 
-/// A directory of a test's own, removed when the test ends.
-pub struct TestDir {
-    /// The directory
-    pub path: PathBuf,
+pub use libexpectb::test_util::TestDir;
+
+/// Give the path of the responder's log, in a test's directory.
+///
+/// # Arguments
+///
+/// * `dir` - The test's directory
+///
+/// # Returns
+///
+/// The path.
+pub fn responder_log(dir: &TestDir) -> String {
+    dir.file("responder.log")
 }
 
-impl TestDir {
-    /// Make a directory for a test.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - The test's name, which the directory's name includes
-    ///
-    /// # Returns
-    ///
-    /// The directory.
-    pub fn new(name: &str) -> TestDir {
-        let path = std::env::temp_dir().join(format!(
-            "expectb-test-{}-{}",
-            name,
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir(&path).unwrap();
-        TestDir { path }
-    }
-
-    /// Give the path of the responder's log.
-    ///
-    /// # Returns
-    ///
-    /// The path.
-    pub fn log(&self) -> String {
-        self.path
-            .join("responder.log")
-            .to_string_lossy()
-            .into_owned()
-    }
-
-    /// Give what the responder logged.
-    ///
-    /// # Returns
-    ///
-    /// The log.
-    pub fn logged(&self) -> String {
-        fs::read_to_string(self.log()).unwrap_or_default()
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
+/// Give what the responder logged, in a test's directory.
+///
+/// # Arguments
+///
+/// * `dir` - The test's directory
+///
+/// # Returns
+///
+/// The log, or nothing if there is none.
+pub fn logged(dir: &TestDir) -> String {
+    fs::read_to_string(responder_log(dir)).unwrap_or_default()
 }
 
 /// A command running at a terminal of its own, as a person would run it,
@@ -128,36 +103,8 @@ impl Terminal {
     ///
     /// The terminal.
     pub fn run(argv: &[&str]) -> Terminal {
-        let pty = nix::pty::openpty(None, None).unwrap();
-        // SAFETY: openpty() gave both descriptors, which nothing else owns
-        let (other, terminal) = unsafe {
-            (File::from_raw_fd(pty.master), File::from_raw_fd(pty.slave))
-        };
-        // Only the test holds the other side
-        nix::fcntl::fcntl(
-            other.as_raw_fd(),
-            nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC),
-        )
-        .unwrap();
-        let mut command = Command::new(argv[0]);
-        command
-            .args(&argv[1..])
-            .stdin(Stdio::from(terminal.try_clone().unwrap()))
-            .stdout(Stdio::from(terminal.try_clone().unwrap()))
-            .stderr(Stdio::from(terminal.try_clone().unwrap()));
-        // SAFETY: between fork and exec, only async-signal-safe calls are
-        // made: setsid, and ioctl to take the terminal as the controlling
-        // one
-        unsafe {
-            command.pre_exec(|| {
-                nix::unistd::setsid().map_err(std::io::Error::from)?;
-                if libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = command.spawn().unwrap();
+        let (other, terminal) = spawn::open().unwrap();
+        let child = spawn::start(argv, &terminal).unwrap();
         drop(terminal);
         Terminal {
             other,

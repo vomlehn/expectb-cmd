@@ -155,3 +155,35 @@ fn test_bad_packet_under_parsing_only() {
     assert!(stderr.contains("none while it ran"), "{}", stderr);
     assert!(!stderr.contains("handling errors"), "{}", stderr);
 }
+
+#[test]
+fn test_varying_packets_under_parsing_only() {
+    // Packets whose size varies are matched by their prefix and read
+    // whole under the default --mem-alloc=parsing-only, allocating
+    // nothing while the script runs
+    let packets = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../libexpectb/xtce/packets.xtce")
+        .to_string_lossy()
+        .into_owned();
+    let script = "config log_user = false; space_system ${/S} { loop { \
+                  match within 1 { \
+                  try($e) ^ ${Event} { println text($e.Note); } \
+                  timeout { break; } eof { break; } } } }";
+    let out = run(
+        &[
+            "-v",
+            "-x",
+            &packets,
+            "-c",
+            script,
+            "pipe",
+            "printf",
+            "\\000\\002\\000\\006\\005hello\\000\\002\\000\\001\\000",
+        ],
+        b"",
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}", stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello\n\n");
+    assert!(stderr.contains("none while it ran"), "{}", stderr);
+}

@@ -2206,13 +2206,31 @@ divides what it converts.
 An aggregate type isn't a value a name can hold, and a calibrated type is
 refused, as for a parameter.
 .It Li ${ Ns Ar container Ns Li }
-in a pattern matches the bytes of the container, which must have a fixed
-size: the bits the XTCE fixes, such as those of the values its
-restriction criteria give, exactly, and the others as any byte,
-those of a CRC or checksum, which depend on the others, among them.
-A container whose size a field of it gives, such as a string whose
-length another field holds, isn't one, and is a syntax error naming the
-field.
+in a pattern matches the bytes of the container: the bits the XTCE
+fixes, such as those of the values its restriction criteria give,
+exactly, and the others as any byte, those of a CRC or checksum, which
+depend on the others, among them.
+A container whose size varies, as one with a packet length field, or a
+string whose length another field holds, is matched by its prefix, the
+bytes before the first whose size or place depends on a value, such as a
+CCSDS primary header; the XTCE then says how long the packet is, and the
+rest of it is read, by the command's deadline, so a packet split across
+reads is matched whole.
+Such a container must be the whole pattern, as
+.Li ^ ${ Ns Ar container Ns Li } ,
+and have fixed bytes at its start to be found by.
+A packet longer than the command keeps, from its
+.Cm max
+or the most the XTCE says the container holds, is
+.Cm overrun ;
+one the input ends or the time runs out inside is
+.Cm eof
+or
+.Cm timeout ,
+with what came.
+On an I/O object that reads messages, such as a datagram socket, a
+message is one packet, and one whose measured length isn't its own isn't
+the container.
 Captured, as in
 .Li try($p) ${ Ns Ar container Ns Li } ,
 or with

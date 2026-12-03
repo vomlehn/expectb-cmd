@@ -76,6 +76,30 @@ separately for input and output, as described under
 a datagram that would hold an error, judged by its whole length, is
 dropped, and the bits of a stream are flipped.
 .Pp
+This script, cut short from the echo example, says hello and expects the
+answer in capitals, then pings and acts on the reply, failing on
+anything it does not expect:
+.Bd -literal -offset indent
+send "hello\er\en";
+expect "HELLO\er\en";
+
+send "ping\er\en";
+match {
+    try($_) "PONG" {
+        println "got PONG";
+    }
+    otherwise {
+        println "unexpected reply";
+        exit failure;
+    }
+}
+.Ed
+.Pp
+It is run against the program it talks to, here one on a UDP socket:
+.Bd -literal -offset indent
+expectb echo-sock.expectb socket:inet,dgram,udp 127.0.0.1:7000
+.Ed
+.Pp
 As with
 .Xr expect 1 ,
 the script is the

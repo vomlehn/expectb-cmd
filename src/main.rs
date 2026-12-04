@@ -3774,9 +3774,16 @@ mod tests {
 
     #[test]
     fn test_match_memory_examples() {
-        // The three examples in docs/matching.md
-        let mask_sock =
-            include_str!("../../examples/mask-sock/mask-sock.expectb");
+        // The three examples in docs/matching.md. The first is
+        // examples/mask-sock as it was when that was written, with four
+        // expects and a match of two horns, each of short masked bytes
+        let mask_sock = "config log_user = false; send \"status\"; \
+                         expect ^ 0x[a0:f0]; expect ^ 0x[80:80]; \
+                         match { try($_) ^ 0x[10:f0] { println \"s\"; } \
+                         try($_) ^ 0x[20:f0] { println \"d\"; } \
+                         otherwise { exit failure; } } \
+                         expect ^ 0x[00:00]; send \"data\"; \
+                         expect ^ 0x[a0:f0 80:80 20:f0 00:00];";
         let (_, budget) =
             super::compile_with_limit(mask_sock, Some(64 * 1024)).unwrap();
         assert_eq!(budget.bytes(), 800);

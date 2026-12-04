@@ -351,6 +351,8 @@ fn test_varying_packets_over_udp() {
 ///
 /// # Arguments
 ///
+/// * `test`   - The test's name, which names its directory, so that tests
+///              run at once don't share one
 /// * `xtce`   - The XTCE document
 /// * `script` - The script
 /// * `input`  - What the file holds
@@ -358,8 +360,13 @@ fn test_varying_packets_over_udp() {
 /// # Returns
 ///
 /// Whether it succeeded, and what it wrote on standard error.
-fn run_on(xtce: &str, script: &str, input: &[u8]) -> (bool, String) {
-    let dir = TestDir::new("xtce-invalid");
+fn run_on(
+    test: &str,
+    xtce: &str,
+    script: &str,
+    input: &[u8],
+) -> (bool, String) {
+    let dir = TestDir::new(test);
     let path = dir.file("in");
     std::fs::write(&path, input).unwrap();
     let out = dir.file("out");
@@ -378,13 +385,16 @@ const EXPECT_STATUS: &str =
 fn invalid_data_stops_the_script() {
     let status = file("status.xtce");
     // A good packet: Mode SAFE, Level 50
-    let (ok, stderr) = run_on(&status, EXPECT_STATUS, &[1, 0, 50]);
+    let (ok, stderr) =
+        run_on("xtce-invalid-data", &status, EXPECT_STATUS, &[1, 0, 50]);
     assert!(ok, "{}", stderr);
     // A packet cut short, before its Level is whole
-    let (ok, stderr) = run_on(&status, EXPECT_STATUS, &[1, 0]);
+    let (ok, stderr) =
+        run_on("xtce-invalid-data", &status, EXPECT_STATUS, &[1, 0]);
     assert!(!ok, "{}", stderr);
     // A packet whose CRC is wrong
     let (ok, stderr) = run_on(
+        "xtce-invalid-data",
         &packets_xtce(),
         "config log_user = false; expect within 1 ${/S/Checked};",
         &[0x00, 0x03, 0x00, 0x04, 0x12, 0x34, 0x00, 0x00],
@@ -393,6 +403,7 @@ fn invalid_data_stops_the_script() {
     // A typed variable given a value outside its type, worked out as the
     // script runs, and the error names the type
     let (ok, stderr) = run_on(
+        "xtce-invalid-data",
         &status,
         "$l: /ST/LevelType = 50; $x = 200; $l = $x as u16be;",
         b"",
@@ -419,21 +430,23 @@ fn invalid_data_stops_the_script() {
             "isn't one of /ST/LevelType",
         ),
     ] {
-        let (ok, stderr) = run_on(&status, script, b"");
+        let (ok, stderr) = run_on("xtce-invalid-data", &status, script, b"");
         assert!(!ok, "{}: {}", script, stderr);
         assert!(stderr.contains(message), "{}: {}", script, stderr);
     }
 }
 
 #[test]
-#[ignore = "tcsxtce-parse's Mission::unpack doesn't yet refuse a value \
-            with no enumeration label, or outside a valid range"]
 fn invalid_values_in_a_packet_stop_the_script() {
+    // tcsxtce-parse's decoding refuses both, so the packet isn't the
+    // container
     let status = file("status.xtce");
     // Mode 3, which no label has
-    let (ok, stderr) = run_on(&status, EXPECT_STATUS, &[3, 0, 50]);
+    let (ok, stderr) =
+        run_on("xtce-invalid-values", &status, EXPECT_STATUS, &[3, 0, 50]);
     assert!(!ok, "{}", stderr);
     // Level 200, outside its valid range of 0 to 100
-    let (ok, stderr) = run_on(&status, EXPECT_STATUS, &[1, 0, 200]);
+    let (ok, stderr) =
+        run_on("xtce-invalid-values", &status, EXPECT_STATUS, &[1, 0, 200]);
     assert!(!ok, "{}", stderr);
 }

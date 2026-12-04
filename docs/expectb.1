@@ -2664,6 +2664,22 @@ The bytes skipped before the match are consumed with it, as in
 When nothing matches, what came is consumed; for patterns that are all
 anchored, the byte on which every one failed is left.
 .Pp
+On an I/O object that reads messages, such as a datagram socket, a
+datagram is one packet, and a command ends with it: once the command
+has matched, or nothing has, the rest of the datagram is dropped, and
+the next command starts at the next datagram.
+So one pattern checks a whole datagram, rather than one command each
+part of it; a pattern that ends in
+.Ql $
+checks that nothing follows its match in the datagram, as
+.Ql $
+matches at the end of what has come.
+A command that
+.Ic peek Ns s
+leaves the datagram whole.
+This holds for a command that is cut short too: by then the whole
+datagram has been read.
+.Pp
 A command decides by the end of the read in which its first match
 appeared, so unmatched input never builds up: the input buffer only
 holds the rest of the latest read.

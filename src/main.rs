@@ -3200,7 +3200,9 @@ mod tests {
         // A name declared with a type keeps it
         let r = run("$n: u8 = 1; $n = 255; send $n;", vec![]);
         assert_eq!(r.output, b"\xff");
-        let r = run("$n: u8 = 1; $n = 256;", vec![]);
+        assert!(parse_error("$n: u8 = 1; $n = 256;")
+            .contains("256 doesn't fit in a u8"));
+        let r = run("$n: u8 = 255; $n = $n + 1;", vec![]);
         assert!(format!("{:?}", r.result).contains("doesn't fit in a u8"));
         assert!(parse_error("$n: u8 = 1; $n = \"a\";")
             .contains("can't be given the type u8"));
@@ -3480,10 +3482,42 @@ mod tests {
             let msg = parse_error(script);
             assert!(msg.contains(want), "{}: {}", script, msg);
         }
-        // Found when it runs
-        let failures = [
+        // An overflow on assignment is found as the script is parsed when
+        // what is assigned is a constant, and the error says that not
+        // every overflow can be
+        let overflows = [
             ("$x: u8 = 256;", "256 doesn't fit in a u8"),
+            ("$x: u8 = 200 + 100;", "300 doesn't fit in a u8"),
+            ("$x: i8 = -129;", "-129 doesn't fit in a i8"),
+            ("$x: u8 = 1; $x = 2 * 200;", "400 doesn't fit in a u8"),
+            ("$x = (255 as u8) + 1;", "overflow: 255 + 1"),
+            ("$x = 9223372036854775807 + 1;", "doesn't fit in a i64"),
+        ];
+        for (script, want) in overflows {
+            let msg = parse_error(script);
+            assert!(msg.contains(want), "{}: {}", script, msg);
+            assert!(
+                msg.contains("not every overflow can be"),
+                "{}: {}",
+                script,
+                msg
+            );
+        }
+        // Constants that fit are not errors, nor is an as to a built-in
+        // type, which wraps
+        for script in [
+            "$x: u8 = 255;",
+            "$x: i8 = -128;",
+            "$x = 300 as u8;",
+            "$x = 1;",
+        ] {
+            assert!(compile(script).is_ok(), "{}", script);
+        }
+        // Found when it runs: what isn't known until then, and other
+        // failures than overflow
+        let failures = [
             ("$x: u8 = 255; $y = $x + 1;", "overflow"),
+            ("$x: u8 = 200; $x += 100;", "overflow"),
             ("$z = 1 / 0;", "divides by zero"),
             ("$h = 0x[01]; send $h[3];", "out of range"),
             ("$h = 0x[01]; send $h[0..2];", "out of range"),

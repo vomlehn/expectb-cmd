@@ -2063,6 +2063,20 @@ Overflow, dividing an integer by zero and an index out of range are
 errors when they happen, ending the script as a failed
 .Ic expect
 does.
+An overflow on assignment is found when the script is parsed, and is a
+syntax error, wherever what is assigned is a constant: a number, or
+numbers and operators, that doesn't fit the type of the name or XTCE
+parameter it is given, as
+.Li $x: u8 = 200 + 100; ,
+or whose arithmetic overflows, as in
+.Li $x = (255 as u8) + 1 .
+A number given no type is held as an
+.Cm i64 .
+Not every overflow can be found then: one worked out from what isn't
+known until the script runs, as
+.Li $x = $x + 1; ,
+is still an error only when it happens, and the message of one found
+when the script is parsed says so.
 Comparisons can't follow one another, as in
 .Li a < b < c .
 .Li &&

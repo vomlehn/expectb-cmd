@@ -1,0 +1,11 @@
+# Converts with as to and from /Types/CountType, from types.xtce, for
+# /SC/Count, from params.xtce: a 16-bit number received is one more as
+# the type, sent as /SC/Count, then as a u8, then doubled into a name of
+# the type
+$r = expect within 1 .{2};
+${/SC/Count} = ($r as u16be + 1) as /Types/CountType;
+send ${/SC/Count};
+$h = ${/SC/Count} as u8;
+send $h;
+$c: /Types/CountType = (${/SC/Count} as i32 * 2) as /Types/CountType;
+send $c;

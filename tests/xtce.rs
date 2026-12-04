@@ -125,6 +125,22 @@ fn xtce_split_across_documents() {
 }
 
 #[test]
+fn xtce_as_across_documents() {
+    // as converts a number received to a type of one document, for a
+    // parameter of the other, and the parameter back to a built-in type
+    let dir = TestDir::new("xtce-as");
+    let (input, out) = (dir.file("in"), dir.file("out"));
+    std::fs::write(&input, [0x00, 0x29]).unwrap();
+    let (types, params) = (file("types.xtce"), file("params.xtce"));
+    let script = file("as.expectb");
+    let xtce = format!("--xtce={}", params);
+    let args = ["-x", &types, &xtce, "-f", &script, "file", &input, &out];
+    let output = run(&args, b"");
+    assert!(output.status.success(), "{:?}", output);
+    assert_eq!(std::fs::read(&out).unwrap(), [0x00, 0x2a, 0x2a, 0x00, 0x54]);
+}
+
+#[test]
 fn test_bad_packet_under_parsing_only() {
     // A packet whose CRC is wrong is nomatch under the default
     // --mem-alloc=parsing-only, and handling it allocates nothing: the

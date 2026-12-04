@@ -2054,8 +2054,11 @@ The operators are Rust's, with Rust's precedence, tightest first:
 .Pp
 Both sides of an operator have the same type, and
 .Ic as
-converts as Rust's does: integers wrap, and floats become integers
-rounded toward zero and saturated.
+converts to a built-in type as Rust's does: integers wrap, and floats
+become integers rounded toward zero and saturated.
+.Ic as
+to an XTCE parameter type doesn't: a number outside the range of the
+type it is held as is an error, as described below.
 Overflow, dividing an integer by zero and an index out of range are
 errors when they happen, ending the script as a failed
 .Ic expect
@@ -2219,7 +2222,16 @@ The value is sent, and joined, as the type encodes it.
 as in
 .Li $t = $c as /SC/Tlm/TempType; ,
 converts to the type a parameter type is held as, checking the result in
-the same way; after
+the same way.
+A number outside the range of the type it is held as is an error, not
+wrapped or saturated as a conversion to a built-in type would be: for a
+type held as
+.Cm u16be ,
+65538 doesn't become 2, nor \-1 65535.
+A float is rounded toward zero first, so 65535.9 becomes 65535.
+A constant outside that range is a syntax error, and another an error
+when it is converted.
+After
 .Ic as ,
 a path starts with
 .Ql / ,

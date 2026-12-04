@@ -138,6 +138,17 @@ fn xtce_as_across_documents() {
     let output = run(&args, b"");
     assert!(output.status.success(), "{:?}", output);
     assert_eq!(std::fs::read(&out).unwrap(), [0x00, 0x2a, 0x2a, 0x00, 0x54]);
+    // Doubled, 0x8001 is 65538, outside the 16 bits the type is held as:
+    // an error, not wrapped to 2
+    std::fs::write(&input, [0x80, 0x00]).unwrap();
+    let output = run(&args, b"");
+    assert!(!output.status.success(), "{:?}", output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("65538 doesn't fit in a u16be"),
+        "{}",
+        stderr
+    );
 }
 
 #[test]

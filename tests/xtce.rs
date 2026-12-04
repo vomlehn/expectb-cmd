@@ -499,3 +499,57 @@ fn unsupported_container_is_an_error() {
         stderr
     );
 }
+
+#[test]
+fn meta_command_both_ways() {
+    // A MetaCommand is the type of the bytes of a command: one built from
+    // its arguments is sent with those its base command fixes, APID 300
+    // and Opcode 1, and the PacketLength worked out from them
+    let demo = demo_xtce();
+    let dir = TestDir::new("xtce-meta-command");
+    let path = dir.file("in");
+    std::fs::write(&path, b"").unwrap();
+    let out = dir.file("out");
+    let script = "$c: /Demo/SetMode = { SeqCount = 5; Mode = 2; }; send $c;";
+    let output = run(&["-x", &demo, "-c", script, "file", &path, &out], b"");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sent = std::fs::read(&out).unwrap();
+    assert_eq!(sent, [0x11, 0x2c, 0xc0, 0x05, 0x00, 0x01, 0x01, 0x02]);
+    // The same bytes received are expected as one, and its arguments read
+    let (ok, stderr) = run_on(
+        "xtce-meta-command",
+        &demo,
+        "config log_user = false; \
+         $c: /Demo/SetMode = expect within 1; \
+         if $c.Mode != 2 { exit 1; } \
+         if $c.SeqCount != 5 { exit 1; }",
+        &sent,
+    );
+    assert!(ok, "{}", stderr);
+    // One whose Mode isn't one of ModeArgType's isn't a SetMode
+    let mut bad = sent.clone();
+    bad[7] = 7;
+    let (ok, stderr) = run_on(
+        "xtce-meta-command",
+        &demo,
+        "config log_user = false; \
+         $c: /Demo/SetMode = expect within 1; println $c.Mode;",
+        &bad,
+    );
+    assert!(!ok, "{}", stderr);
+    // Nor is one of another command, Opcode 2
+    let mut other = sent.clone();
+    other[6] = 2;
+    let (ok, stderr) = run_on(
+        "xtce-meta-command",
+        &demo,
+        "config log_user = false; \
+         $c: /Demo/SetMode = expect within 1; println $c.Mode;",
+        &other,
+    );
+    assert!(!ok, "{}", stderr);
+}

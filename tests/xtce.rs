@@ -450,3 +450,52 @@ fn invalid_values_in_a_packet_stop_the_script() {
         run_on("xtce-invalid-values", &status, EXPECT_STATUS, &[1, 0, 200]);
     assert!(!ok, "{}", stderr);
 }
+
+/// Give the path of tcs-xtce's demonstration mission, in the tcs-xtce
+/// checkout beside expectb's, which has a container of each kind that
+/// tcs-xtce tests.
+///
+/// # Returns
+///
+/// The path.
+fn demo_xtce() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tcs-xtce/tests/mission/demo.xtce")
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn unsupported_container_is_an_error() {
+    // ZipBlock needs a custom algorithm's function, which expectb can't
+    // supply, so bytes can't be checked to be one: that is an error that
+    // says so, not a nomatch, whether given a name or expected
+    let demo = demo_xtce();
+    let (ok, stderr) = run_on(
+        "xtce-unsupported",
+        &demo,
+        "$b = 0x[0a 58 c0 2a 00 05 12 12 34 34 56 56]; \
+         $p: /Demo/ZipBlock = $b; println $p;",
+        b"",
+    );
+    assert!(!ok, "{}", stderr);
+    assert!(
+        stderr.contains(
+            "can't be checked: the custom algorithm Shrink needs a function"
+        ),
+        "{}",
+        stderr
+    );
+    let (ok, stderr) = run_on(
+        "xtce-unsupported",
+        &demo,
+        "$p: /Demo/ZipBlock = expect within 1;",
+        b"",
+    );
+    assert!(!ok, "{}", stderr);
+    assert!(
+        stderr.contains("the custom algorithm Shrink needs a function"),
+        "{}",
+        stderr
+    );
+}

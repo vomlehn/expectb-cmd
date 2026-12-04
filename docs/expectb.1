@@ -2282,6 +2282,29 @@ with what came.
 On an I/O object that reads messages, such as a datagram socket, a
 message is one packet, and one whose measured length isn't its own isn't
 the container, and is taken whole.
+.Pp
+Not every container can be a pattern; one that can't is a syntax error
+saying why.
+That is so of one:
+.Bl -bullet -compact
+.It
+with a calibrated field, whose bits expectb can't work out;
+.It
+that needs a custom algorithm's function, which expectb can't supply;
+.It
+whose size varies with no prefix from which the XTCE can measure the
+rest, as one with an array that has no largest size.
+.El
+.Pp
+A container with a calibrated field, or whose size varies, can still be
+the type of a name given its bytes another way, as
+.Li $p: /SC/Tlm/C = $bytes; ,
+which checks that they are one.
+One that needs a custom algorithm can't be checked at all: giving a name
+of its type bytes is an error, not
+.Cm nomatch ,
+as bytes that can't be checked are neither the container nor not it.
+.Pp
 Captured, as in
 .Li try($p) ${ Ns Ar container Ns Li } ,
 or with

@@ -2437,8 +2437,17 @@ as sent must be given instead.
 A name of a calibrated type, as
 .Li $d: /SC/DelayType = 1.5; ,
 holds a physical value, and a constant whose calibrator has no inverse
-is a syntax error; sent alone, it is sent as its built-in type, not as
-it is encoded, which only its container sends.
+is a syntax error.
+Sent, such a name, or a calibrated field, as
+.Li send $c.Delay; ,
+is sent as it is encoded, through its calibrator's inverse, as its
+container would send it, alone or joined to other bytes; with no
+inverse, sending it is an error.
+A value made calibrated by
+.Ic as
+alone, as
+.Li 1.5 as /SC/DelayType ,
+is a number, and is sent as its built-in type.
 As a pattern, a calibrated field's bits are any value, as an
 integer's are.
 .Pp

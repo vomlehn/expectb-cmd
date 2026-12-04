@@ -553,3 +553,42 @@ fn meta_command_both_ways() {
     );
     assert!(!ok, "{}", stderr);
 }
+
+#[test]
+fn calibrated_arguments() {
+    // Reboot's Delay is in tenths of a second as sent: given its physical
+    // value, 30.0, it is sent as 300, and given 300 as sent, it is too
+    let demo = demo_xtce();
+    let dir = TestDir::new("xtce-calibrated");
+    let path = dir.file("in");
+    std::fs::write(&path, b"").unwrap();
+    let want = b"\x11\x2c\xc0\x06\x00\x0a\x02\x01\x2c\x01\x00\x05maint";
+    for delay in ["Delay = 30.0;", "Delay.raw = 300;"] {
+        let out = dir.file("out");
+        let script = format!(
+            "$c: /Demo/Reboot = {{ SeqCount = 6; {} Force = true; \
+             Reason = \"maint\"; }}; send $c;",
+            delay
+        );
+        let output =
+            run(&["-x", &demo, "-c", &script, "file", &path, &out], b"");
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            delay,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), want, "{}", delay);
+    }
+    // Received, it is read either way
+    let (ok, stderr) = run_on(
+        "xtce-calibrated",
+        &demo,
+        "config log_user = false; \
+         $c: /Demo/Reboot = expect within 1; \
+         if $c.Delay != 30.0 { exit 1; } \
+         if $c.Delay.raw != 300 { exit 1; }",
+        want,
+    );
+    assert!(ok, "{}", stderr);
+}

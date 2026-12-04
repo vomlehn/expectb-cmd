@@ -156,10 +156,7 @@ fn test_bad_packet_under_parsing_only() {
     // A packet whose CRC is wrong is nomatch under the default
     // --mem-alloc=parsing-only, and handling it allocates nothing: the
     // codec's error holds the field's number, not a copy of its name
-    let packets = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../libexpectb/xtce/packets.xtce")
-        .to_string_lossy()
-        .into_owned();
+    let packets = packets_xtce();
     let script = "config log_user = false; \
                   $b: /S/Checked = expect within 1; \
                   if $b == nomatch { println \"nomatch\"; }";
@@ -347,4 +344,96 @@ fn test_varying_packets_over_udp() {
         "Event [hello]\nnomatch\nHk\nnomatch\nEvent [world]\n"
     );
     assert!(stderr.contains("none while it ran"), "{}", stderr);
+}
+
+/// Run a script with status.xtce, or another document, on input read from
+/// a file, and say how it ended.
+///
+/// # Arguments
+///
+/// * `xtce`   - The XTCE document
+/// * `script` - The script
+/// * `input`  - What the file holds
+///
+/// # Returns
+///
+/// Whether it succeeded, and what it wrote on standard error.
+fn run_on(xtce: &str, script: &str, input: &[u8]) -> (bool, String) {
+    let dir = TestDir::new("xtce-invalid");
+    let path = dir.file("in");
+    std::fs::write(&path, input).unwrap();
+    let out = dir.file("out");
+    let args = ["-x", xtce, "-c", script, "file", &path, &out];
+    let output = run(&args, b"");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output.status.success(), stderr)
+}
+
+/// The script the tests of invalid packets run: it expects one status
+/// packet, failing if none comes.
+const EXPECT_STATUS: &str =
+    "config log_user = false; expect within 1 ${/ST/Status};";
+
+#[test]
+fn invalid_data_stops_the_script() {
+    let status = file("status.xtce");
+    // A good packet: Mode SAFE, Level 50
+    let (ok, stderr) = run_on(&status, EXPECT_STATUS, &[1, 0, 50]);
+    assert!(ok, "{}", stderr);
+    // A packet cut short, before its Level is whole
+    let (ok, stderr) = run_on(&status, EXPECT_STATUS, &[1, 0]);
+    assert!(!ok, "{}", stderr);
+    // A packet whose CRC is wrong
+    let (ok, stderr) = run_on(
+        &packets_xtce(),
+        "config log_user = false; expect within 1 ${/S/Checked};",
+        &[0x00, 0x03, 0x00, 0x04, 0x12, 0x34, 0x00, 0x00],
+    );
+    assert!(!ok, "{}", stderr);
+    // A typed variable given a value outside its type, worked out as the
+    // script runs, and the error names the type
+    let (ok, stderr) = run_on(
+        &status,
+        "$l: /ST/LevelType = 50; $x = 200; $l = $x as u16be;",
+        b"",
+    );
+    assert!(!ok, "{}", stderr);
+    assert!(
+        stderr.contains("$l isn't a value of /ST/LevelType"),
+        "{}",
+        stderr
+    );
+    // A wrong type after as: bytes of another size than the type's, and
+    // a value that isn't one of an enumeration, as a constant and as one
+    // worked out as the script runs
+    for (script, message) in [
+        ("$x = \"abc\" as /ST/LevelType;", "can't be read as a u16be"),
+        (
+            "$b = \"abc\"; $x = $b as /ST/LevelType;",
+            "can't be read as a u16be",
+        ),
+        ("$m = 3 as /ST/ModeType;", "isn't one of /ST/ModeType"),
+        ("$v = 3; $m = $v as /ST/ModeType;", "isn't one of it"),
+        (
+            "$l: /ST/LevelType = 50; $l = 200;",
+            "isn't one of /ST/LevelType",
+        ),
+    ] {
+        let (ok, stderr) = run_on(&status, script, b"");
+        assert!(!ok, "{}: {}", script, stderr);
+        assert!(stderr.contains(message), "{}: {}", script, stderr);
+    }
+}
+
+#[test]
+#[ignore = "tcsxtce-parse's Mission::unpack doesn't yet refuse a value \
+            with no enumeration label, or outside a valid range"]
+fn invalid_values_in_a_packet_stop_the_script() {
+    let status = file("status.xtce");
+    // Mode 3, which no label has
+    let (ok, stderr) = run_on(&status, EXPECT_STATUS, &[3, 0, 50]);
+    assert!(!ok, "{}", stderr);
+    // Level 200, outside its valid range of 0 to 100
+    let (ok, stderr) = run_on(&status, EXPECT_STATUS, &[1, 0, 200]);
+    assert!(!ok, "{}", stderr);
 }

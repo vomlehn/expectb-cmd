@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A status packet, for the tests that invalid data stops a script:
+     Mode, an enumeration labelled for 0 to 2 only, then Level, a
+     16-bit count valid from 0 to 100. -->
+<SpaceSystem xmlns="http://www.omg.org/spec/XTCE/20250214" name="ST">
+  <TelemetryMetaData>
+    <ParameterTypeSet>
+      <EnumeratedParameterType name="ModeType">
+        <IntegerDataEncoding sizeInBits="8"/>
+        <EnumerationList>
+          <Enumeration value="0" label="OFF"/>
+          <Enumeration value="1" label="SAFE"/>
+          <Enumeration value="2" label="SCIENCE"/>
+        </EnumerationList>
+      </EnumeratedParameterType>
+      <IntegerParameterType name="LevelType" signed="false">
+        <IntegerDataEncoding sizeInBits="16"/>
+        <ValidRange minInclusive="0" maxInclusive="100"/>
+      </IntegerParameterType>
+    </ParameterTypeSet>
+    <ParameterSet>
+      <Parameter name="Mode" parameterTypeRef="ModeType"/>
+      <Parameter name="Level" parameterTypeRef="LevelType"/>
+    </ParameterSet>
+    <ContainerSet>
+      <SequenceContainer name="Status">
+        <EntryList>
+          <ParameterRefEntry parameterRef="Mode"/>
+          <ParameterRefEntry parameterRef="Level"/>
+        </EntryList>
+      </SequenceContainer>
+    </ContainerSet>
+  </TelemetryMetaData>
+</SpaceSystem>

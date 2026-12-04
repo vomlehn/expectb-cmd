@@ -1118,7 +1118,7 @@ for a simple choice: wait for input that
 matches, and execute its commands.
 Each
 .Ic else if expect
-is another
+that follows it directly, or follows another that does, is another
 .Ic try
 of the same match, so its pattern is tried against the same input, and
 the first pattern in the order written that matches wins.
@@ -1128,23 +1128,73 @@ commands run on anything but a match: no match, a timeout, the end of
 the input or an overrun, as a
 .Ic match Ns 's
 .Ic otherwise
-does when it has no clause for them; without an
+does when it has no clause for them.
+Without an
 .Ic else ,
-the script goes on whatever came.
+the script carries on after a timeout, the end of the input or an
+overrun, as after no match, without an error, as
+.Xr expect 1
+carries on after an
+.Ic expect
+whose patterns didn't match; a bare
+.Ic expect
+would fail instead.
+To fail, give an
+.Ic else
+that exits, as in the example below.
+.Pp
 The
 .Ic else
 may instead be an
 .Ic if
-that tests a condition, and an
+that tests a condition, run when nothing matched, and that
 .Ic if
-that tests a condition may have an
-.Ic else if expect .
+may have an
+.Ic else if expect
+of its own.
+Such an
+.Ic else if expect ,
+after a condition, isn't a try of the first match: it is a new
+.Ic if expect ,
+which waits for new input, as what the first match read is gone.
+So in
+.Bd -literal -offset indent
+if expect "PONG" { ... }
+else if $retry { ... }
+else if expect "PING" { ... }
+.Ed
+.Pp
+a PING that the first match read isn't matched by the second; only
+another PING that comes after it is.
+.Pp
 The
 .Ar options
 are those of
 .Ic expect ,
 given once, after the first
-.Ic expect .
+.Ic expect
+of a match, and apply to all its tries; an
+.Ic if expect
+after a condition, being a match of its own, takes its own.
+The clauses of
+.Ic expect_before
+and
+.Ic expect_after
+apply to it as to any match, and
+.Ic expect continue
+may be used in its commands and those of its
+.Ic else ,
+which are a match's tries and
+.Ic otherwise .
+Unlike a
+.Ic match ,
+an
+.Ic if expect
+binds no name for what it matched, as a
+.Ic try Ns \&( Ns Ar $name Ns \&)
+does, and can't be assigned; use a
+.Ic match
+for either.
 For example:
 .Bd -literal -offset indent
 send "ping\er\en";
@@ -1161,6 +1211,10 @@ In the commands of a
 .Ic try
 or
 .Ic otherwise ,
+including those of an
+.Ic if expect
+and its
+.Ic else ,
 or of a clause of
 .Ic expect_before
 or
@@ -1685,6 +1739,20 @@ or
 equals only the word for its kind; numbers compare as numbers.
 Pieces joined are compared in parentheses, as
 .Li if ($a \(dqllo\(dq) == \(dqhello\(dq { ... } .
+An
+.Ic else
+may be an
+.Ic if expect ,
+which waits for input, as
+.Li else if expect \(dqPONG\(dq { ... } ;
+like any
+.Ic if expect
+without an
+.Ic else
+of its own, it carries on after a timeout or the end of the input,
+without an error, rather than failing as a bare
+.Ic expect
+does.
 .It Ic call Ar function Ns ( Ar arg , ... ) ;
 Call a function, whose result isn't kept; with
 .Li $x = call ... ;

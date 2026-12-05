@@ -670,3 +670,96 @@ fn arguments_whose_count_varies() {
         assert!(ok, "{}: {}", command, stderr);
     }
 }
+
+#[test]
+fn arrays_of_aggregates_print_as_lists() {
+    // An array of aggregates prints as a list of its elements
+    let typed = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../libexpectb/xtce/typed.xtce")
+        .to_string_lossy()
+        .into_owned();
+    let output = run(
+        &[
+            "-x",
+            &typed,
+            "-c",
+            "${/SC/Atts[0]} = { x = 1; y = 2; }; \
+             ${/SC/Atts[1]} = { x = 3; y = 4; }; println ${/SC/Atts};",
+            "file",
+            "/dev/null",
+            "/dev/null",
+        ],
+        b"",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[{ x: 1, y: 2 }, { x: 3, y: 4 }]\n"
+    );
+}
+
+#[test]
+fn repeated_containers() {
+    // Pairs holds as many copies of the container Pair as its PairCount
+    // says, and SetManyLimits of LimitsContainer: each copy is given by
+    // its place, whole or by member, and the count is worked out
+    let demo = demo_xtce();
+    let dir = TestDir::new("xtce-repeated-containers");
+    let path = dir.file("in");
+    std::fs::write(&path, b"").unwrap();
+    let pairs = b"\x11\x2e\xc0\x05\x00\x07\x10\x02\x01\x02\x03\x04\x05\x06";
+    for (script, want) in [
+        (
+            "$c: /Demo/Pairs = { SeqCount = 5; \
+             Pair[0] = { PairA = 1; PairB = 515; }; \
+             Pair[1].PairA = 4; Pair[1].PairB = 1286; }; send $c;",
+            &pairs[..],
+        ),
+        (
+            "$c: /Demo/SetManyLimits = { SeqCount = 3; \
+             LimitsContainer[0] = { LimitKind = 7; Lo = -1; Hi = 1; }; \
+             LimitsContainer[1] = { LimitKind = 7; Lo = 100; Hi = 200; }; \
+             }; send $c;",
+            &b"\x11\x2e\xc0\x03\x00\x0b\x13\x02\x07\xff\xff\x00\x01\x07\x00\
+               \x64\x00\xc8"[..],
+        ),
+    ] {
+        let out = dir.file("out");
+        let output =
+            run(&["-x", &demo, "-c", script, "file", &path, &out], b"");
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            script,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), want, "{}", script);
+    }
+    // A copy given only some of its members isn't sent
+    let (ok, stderr) = run_on(
+        "xtce-repeated-containers",
+        &demo,
+        "$c: /Demo/Pairs = { SeqCount = 5; Pair[0] = { PairA = 1; }; }; \
+         send $c;",
+        b"",
+    );
+    assert!(!ok, "{}", stderr);
+    assert!(stderr.contains("Pair[0].PairB has no value"), "{}", stderr);
+    // Received, and expected whatever its count, its copies are read
+    let (ok, stderr) = run_on(
+        "xtce-repeated-containers",
+        &demo,
+        "config log_user = false; \
+         $c: /Demo/Pairs = expect within 1; \
+         if $c.PairCount != 2 { exit 1; } \
+         if $c.Pair[1].PairB != 1286 { exit 1; } \
+         if $c.Pair[2].PairA != none { exit 1; } \
+         println $c.Pair;",
+        pairs,
+    );
+    assert!(ok, "{}", stderr);
+}

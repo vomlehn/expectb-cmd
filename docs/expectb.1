@@ -779,8 +779,11 @@ command             ::= name [ ":" decl-type ] "=" source
                       | xtce-name "=" "{" pack-entry* "}" ";"
                       | "space_system" xtce-name block
 unpack-expr         ::= "unpack" xtce-name item+
-pack-entry          ::= word [ ( "." word )+ ] "=" item+ ";"
-                      | word "=" "{" pack-entry* "}" ";"
+pack-entry          ::= pack-path "=" item+ ";"
+                      | pack-path "=" "{" pack-entry* "}" ";"
+pack-path           ::= word pack-step*
+pack-step           ::= "." word
+                      | "[" number "]"
 block               ::= "{" command* "}"
 extra-clause        ::= try-clause
                       | ( "timeout" | "eof" | "overrun" ) [ bound-name ] block
@@ -2427,6 +2430,19 @@ An aggregate isn't otherwise a value, but printed on its own, as in
 .Li println ${/SC/Tlm/Att}; ,
 it shows its members, as
 .Li { x: 1, y: 2 } .
+An array of aggregates, as the copies of a container an entry repeats,
+is used the same way: its elements by their members, as
+.Li ${/SC/Atts[1].x} ,
+an element set whole as
+.Li ${/SC/Atts[1]} = { x = 3; y = 4; }; ,
+and, printed, a list of its elements, as
+.Li [{ x: 1, y: 2 }, { x: 3, y: 4 }] ,
+as long as the packet made it.
+Among a container's fields, a copy is given by its place, whole or by
+member, as
+.Li { Pair[0] = { PairA = 1; PairB = 2; }; Pair[1].PairA = 4; ... } ;
+copies are given from the first, each with every member, and the count
+of them is worked out, or, if given, must agree.
 .Pp
 A calibrated parameter, one whose XTCE type has a calibrator, is held as
 its physical value, the one its calibrator makes of what is sent: a

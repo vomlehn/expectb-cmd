@@ -1680,7 +1680,13 @@ whose second argument,
 or
 .Cm le ,
 is the result's byte order.
-A program using libexpectb can add functions of its own.
+A program using libexpectb can add functions of its own, each giving
+bytes, or
+.Cm true
+or
+.Cm false ,
+which a condition can test, as
+.Li if call ready() { ... } .
 An unknown function, or the wrong arguments, is a syntax error.
 .It Ic crc Ar name No { Ar parameter value ; No ... }
 Declare a CRC that has no preset, for the rest of the block, by its

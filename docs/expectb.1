@@ -2396,6 +2396,22 @@ reads every element,
 sets every element from an array of as many, and a field of a container
 may be given one, as in
 .Li { Arr = $a; } .
+.Pp
+In a container laid out by its data, an array's count may vary: an
+entry repeated as many times as another field says, or a subset of an
+array that another field ends.
+Its elements are numbered from 0 as they are sent, whatever indices the
+XTCE gives them, so that
+.Li $v.Slots[0]
+is the first sent.
+Read whole, such an array is as long as the packet makes it; an element
+past that is
+.Cm none .
+It may be given fewer elements than it may hold, as
+.Li { Points = [10, 20]; } ,
+which leaves the rest with no value; a count that another field gives
+must agree, and one the XTCE works out from the array's length, as an
+index that ends a subset, is worked out.
 An aggregate is set whole by its members, in braces, as
 .Li ${/SC/Tlm/Att} = { x = 1; y = 2; };
 and, among a container's fields,

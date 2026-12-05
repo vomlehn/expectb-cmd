@@ -592,3 +592,81 @@ fn calibrated_arguments() {
     );
     assert!(ok, "{}", stderr);
 }
+
+#[test]
+fn arguments_whose_count_varies() {
+    // Plan's Points repeat as many times as its Leg.Count says, and Fill's
+    // Slots run from index 2 to its Last: each is given only the elements
+    // sent, which a whole array is read as, numbered from 0, and the rest
+    // are none. Fill's Last is worked out from how many Slots it is given
+    let demo = demo_xtce();
+    let dir = TestDir::new("xtce-varying-count");
+    let path = dir.file("in");
+    std::fs::write(&path, b"").unwrap();
+    for (script, want) in [
+        (
+            "$c: /Demo/Plan = { SeqCount = 6; \
+             Leg = { Mode = 1; Count = 2; }; Points = [10, 20]; }; send $c;",
+            &b"\x11\x2e\xc0\x06\x00\x06\x08\x01\x02\x00\x0a\x00\x14"[..],
+        ),
+        (
+            "$c: /Demo/Fill = { SeqCount = 6; Slots = [170, 187]; }; \
+             send $c;",
+            &b"\x11\x2e\xc0\x06\x00\x03\x0a\x03\xaa\xbb"[..],
+        ),
+        // A shorter array given later leaves none of the longer one's
+        // elements behind
+        (
+            "$c: /Demo/Fill = { SeqCount = 6; Slots = [1, 2, 3]; }; \
+             if true { $d: /Demo/Fill = { SeqCount = 6; Slots = []; }; \
+             send $d; }",
+            &b"\x11\x2e\xc0\x06\x00\x01\x0a\x01"[..],
+        ),
+    ] {
+        let out = dir.file("out");
+        let output =
+            run(&["-x", &demo, "-c", script, "file", &path, &out], b"");
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            script,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), want, "{}", script);
+    }
+    // Received, the arrays are what was sent, and the rest none
+    let (ok, stderr) = run_on(
+        "xtce-varying-count",
+        &demo,
+        "config log_user = false; \
+         $c: /Demo/Fill = expect within 1; \
+         if $c.Last != 3 { exit 1; } \
+         if $c.Slots[0] != 170 { exit 1; } \
+         if $c.Slots[1] != 187 { exit 1; } \
+         if $c.Slots[2] != none { exit 1; } \
+         $a = $c.Slots; if $a[1] != 187 { exit 1; } println $a;",
+        b"\x11\x2e\xc0\x06\x00\x03\x0a\x03\xaa\xbb",
+    );
+    assert!(ok, "{}", stderr);
+    // Expected, each is matched by its prefix, whatever its count
+    for (command, bytes) in [
+        ("Fill", &b"\x11\x2e\xc0\x06\x00\x01\x0a\x01"[..]),
+        (
+            "Plan",
+            &b"\x11\x2e\xc0\x06\x00\x06\x08\x01\x02\x00\x0a\x00\x14"[..],
+        ),
+        ("Plan", &b"\x11\x2e\xc0\x06\x00\x04\x08\x01\x01\x00\x0a"[..]),
+    ] {
+        let (ok, stderr) = run_on(
+            "xtce-varying-count",
+            &demo,
+            &format!(
+                "config log_user = false; \
+                 $c: /Demo/{} = expect within 1; println $c;",
+                command
+            ),
+            bytes,
+        );
+        assert!(ok, "{}: {}", command, stderr);
+    }
+}

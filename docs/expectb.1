@@ -2302,7 +2302,14 @@ That is so of one:
 that needs a custom algorithm's function, which expectb can't supply;
 .It
 whose size varies with no prefix from which the XTCE can measure the
-rest, as one with an array that has no largest size.
+rest, as one with an array that has no largest size;
+.It
+with an integer field wider than 127 bits;
+.It
+that packing with trial values for its fields doesn't work for, as
+one with a value worked out from others in a way only its own
+definitions follow, such as a check digit, or one that carries
+another container whole.
 .El
 .Pp
 A container whose size varies can still be
@@ -2926,67 +2933,3 @@ is based on concepts from the
 command.
 .Sh AUTHORS
 .An David VomLehn
-.Sh POSSIBLE FUTURE ENHANCEMENTS
-.Bl -bullet
-.It
-Add variables that can be set to either SendExpr or ExpectExpr.
-This will be:
-.br
-set send <var> = <SendExpr>
-.br
-set expect <var> = <ExpectExpr>
-.It
-Enhanced <SendExpr>:
-.br
-<SendExpr> := <SendStr> |
-<variable> |
-checksum <checksum-type> [<marker-variable>..<marker-variable>] |
-^<marker-variable>
-.br
-<SendStr> is like 0x[00 11 22]/"text data"
-.br
-Checksum is used in the location where a checksum is to be inserted.
-The
-checksum type indicates both algorithm and the number of bytes.
-When
-computing a checksum that includes a checksum field, the value of that
-field is treated as zero.
-.br
-<Variable> is used to insert the value of a Send variable.
-.br
-^<Marker-variable> sets the given <marker-variable> to the byte position for
-using in span pieces.
-.br
-<Marker-variable>s may not have the same name as any current variables
-.It
-Enhanced <ExpectExpr>
-.br
-<ExpectExpr> := <ExpectStr> |
-checksum <checksum-type> [<marker-variable>..<marker-variable>] |
-^<marker-variable>
-.br
-<ExpectStr> is like 0x[33:44 55 66:77]/"text stuff"
-.br
-Checksum computes the checksum from the first <marker-variable> to the
-second <marker-variable>. If the checksum bytes include the checksum
-field, the actual bytes received are used in the computation.
-.br
-^<Marker-variable> sets the given variable to the current byte position/offset
-checksum <type> [<marker-variable>..<marker-variable>] interpolates the checksum
-of the given type computed between the two <byte-positions>s.
-.It
-Captures in patterns
-.br
-A group such as <marker-variable>(..) saves what it matched, to be
-printed or sent later.
-Its longest possible match must be known when the script is parsed, as
-with x{2,3}, so that its storage can be allocated before the script
-runs.
-This is acceptable because protocols have to specify maximum sizes
-anyway.
-.It
-Support of if <expect-expr> { <cmds> } [ else { cmds } ]
-.br
-It might be desirable to support this as for simple matches it is shorter
-than using match.
-.El

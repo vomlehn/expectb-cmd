@@ -498,6 +498,20 @@ fn unsupported_container_is_an_error() {
         "{}",
         stderr
     );
+    // SetWide's Key is a 136-bit integer, wider than a pattern's values
+    // can be, so it is refused, not a crash
+    let (ok, stderr) = run_on(
+        "xtce-unsupported",
+        &demo,
+        "$c: /Demo/SetWide = expect within 1;",
+        b"",
+    );
+    assert!(!ok, "{}", stderr);
+    assert!(
+        stderr.contains("136-bit integer field isn't supported"),
+        "{}",
+        stderr
+    );
 }
 
 #[test]
@@ -762,4 +776,24 @@ fn repeated_containers() {
         pairs,
     );
     assert!(ok, "{}", stderr);
+    // Expected, each copy of SetManyLimits must have the LimitKind that
+    // Limits' argument assignment gives, 7, and one that hasn't isn't
+    // matched
+    let limits = |kind: u8| {
+        let mut b = b"\x11\x2e\xc0\x03\x00\x0b\x13\x02\x07\xff\xff\x00\x01\
+                      \x07\x00\x64\x00\xc8"
+            .to_vec();
+        b[13] = kind;
+        b
+    };
+    let script = "config log_user = false; \
+                  $c: /Demo/SetManyLimits = expect within 1; \
+                  if $c == nomatch { exit 1; } \
+                  if $c.LimitsContainer[1].Hi != 200 { exit 1; }";
+    let (ok, stderr) =
+        run_on("xtce-repeated-containers", &demo, script, &limits(7));
+    assert!(ok, "{}", stderr);
+    let (ok, stderr) =
+        run_on("xtce-repeated-containers", &demo, script, &limits(8));
+    assert!(!ok, "{}", stderr);
 }

@@ -2268,9 +2268,10 @@ A calibrated type converts to its physical value, as a calibrated
 parameter is held.
 .It Li ${ Ns Ar container Ns Li }
 in a pattern matches the bytes of the container: the bits the XTCE
-fixes, such as those of the values its restriction criteria give,
-exactly, and the others as any byte, those of a CRC or checksum, which
-depend on the others, among them.
+fixes, such as those of the values its restriction criteria give, or
+the argument assignments each copy of a container a command repeats
+inherits, exactly, and the others as any byte, those of a CRC or
+checksum, which depend on the others, among them.
 A container whose size varies, as one with a packet length field, or a
 string whose length another field holds, is matched by its prefix, the
 bytes before the first whose size or place depends on a value, such as a

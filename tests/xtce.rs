@@ -292,9 +292,12 @@ fn test_varying_packets_over_tcp() {
         ],
         b"",
     );
-    device.join().unwrap();
+    // Checked before joining the device: if expectb failed before it
+    // connected, the device is still waiting in accept, and joining it
+    // would wait forever
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{}", stderr);
+    device.join().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "Event [hello]\nHk\nEvent []\nEvent [world]\neof\n"

@@ -115,12 +115,13 @@ fn xtce_split_across_documents() {
     // Either half alone fails, so both are read: without the types, the
     // parameter's type can't be resolved, and without the parameters,
     // there is no parameter
-    for half in [&types, &params] {
+    for (half, names) in [(&params, "/Types/CountType"), (&types, "/SC/Count")]
+    {
         let args = ["-x", half, "-f", &script, "file", "/dev/null", &out];
         let output = run(&args, b"");
         assert!(!output.status.success(), "{:?}", output);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("/SC/Count"), "{}", stderr);
+        assert!(stderr.contains(names), "{}", stderr);
     }
 }
 
@@ -518,13 +519,15 @@ fn unsupported_container_is_an_error() {
 fn meta_command_both_ways() {
     // A MetaCommand is the type of the bytes of a command: one built from
     // its arguments is sent with those its base command fixes, APID 300
-    // and Opcode 1, and the PacketLength worked out from them
+    // and Opcode 1. PacketLength is an ordinary argument, which standard
+    // XTCE can't mark as the packet's length, so the script sets it
     let demo = demo_xtce();
     let dir = TestDir::new("xtce-meta-command");
     let path = dir.file("in");
     std::fs::write(&path, b"").unwrap();
     let out = dir.file("out");
-    let script = "$c: /Demo/SetMode = { SeqCount = 5; Mode = 2; }; send $c;";
+    let script = "$c: /Demo/SetMode = { SeqCount = 5; PacketLength = 1; \
+                  Mode = 2; }; send $c;";
     let output = run(&["-x", &demo, "-c", script, "file", &path, &out], b"");
     assert!(
         output.status.success(),
@@ -580,7 +583,8 @@ fn calibrated_arguments() {
     for delay in ["Delay = 30.0;", "Delay.raw = 300;"] {
         let out = dir.file("out");
         let script = format!(
-            "$c: /Demo/Reboot = {{ SeqCount = 6; {} Force = true; \
+            "$c: /Demo/Reboot = {{ SeqCount = 6; PacketLength = 10; {} \
+             Force = true; \
              Reason = \"maint\"; }}; send $c;",
             delay
         );
@@ -619,20 +623,23 @@ fn arguments_whose_count_varies() {
     std::fs::write(&path, b"").unwrap();
     for (script, want) in [
         (
-            "$c: /Demo/Plan = { SeqCount = 6; \
+            "$c: /Demo/Plan = { SeqCount = 6; PacketLength = 6; \
              Leg = { Mode = 1; Count = 2; }; Points = [10, 20]; }; send $c;",
             &b"\x11\x2e\xc0\x06\x00\x06\x08\x01\x02\x00\x0a\x00\x14"[..],
         ),
         (
-            "$c: /Demo/Fill = { SeqCount = 6; Slots = [170, 187]; }; \
+            "$c: /Demo/Fill = { SeqCount = 6; PacketLength = 3; \
+             Slots = [170, 187]; }; \
              send $c;",
             &b"\x11\x2e\xc0\x06\x00\x03\x0a\x03\xaa\xbb"[..],
         ),
         // A shorter array given later leaves none of the longer one's
         // elements behind
         (
-            "$c: /Demo/Fill = { SeqCount = 6; Slots = [1, 2, 3]; }; \
-             if true { $d: /Demo/Fill = { SeqCount = 6; Slots = []; }; \
+            "$c: /Demo/Fill = { SeqCount = 6; PacketLength = 4; \
+             Slots = [1, 2, 3]; }; \
+             if true { $d: /Demo/Fill = { SeqCount = 6; PacketLength = 1; \
+             Slots = []; }; \
              send $d; }",
             &b"\x11\x2e\xc0\x06\x00\x01\x0a\x01"[..],
         ),
@@ -728,13 +735,13 @@ fn repeated_containers() {
     let pairs = b"\x11\x2e\xc0\x05\x00\x07\x10\x02\x01\x02\x03\x04\x05\x06";
     for (script, want) in [
         (
-            "$c: /Demo/Pairs = { SeqCount = 5; \
+            "$c: /Demo/Pairs = { SeqCount = 5; PacketLength = 7; \
              Pair[0] = { PairA = 1; PairB = 515; }; \
              Pair[1].PairA = 4; Pair[1].PairB = 1286; }; send $c;",
             &pairs[..],
         ),
         (
-            "$c: /Demo/SetManyLimits = { SeqCount = 3; \
+            "$c: /Demo/SetManyLimits = { SeqCount = 3; PacketLength = 11; \
              LimitsContainer[0] = { LimitKind = 7; Lo = -1; Hi = 1; }; \
              LimitsContainer[1] = { LimitKind = 7; Lo = 100; Hi = 200; }; \
              }; send $c;",
@@ -757,7 +764,8 @@ fn repeated_containers() {
     let (ok, stderr) = run_on(
         "xtce-repeated-containers",
         &demo,
-        "$c: /Demo/Pairs = { SeqCount = 5; Pair[0] = { PairA = 1; }; }; \
+        "$c: /Demo/Pairs = { SeqCount = 5; PacketLength = 7; \
+         Pair[0] = { PairA = 1; }; }; \
          send $c;",
         b"",
     );
@@ -796,4 +804,38 @@ fn repeated_containers() {
     let (ok, stderr) =
         run_on("xtce-repeated-containers", &demo, script, &limits(8));
     assert!(!ok, "{}", stderr);
+}
+
+#[test]
+fn conditional_entries_as_patterns() {
+    // A command with an entry included only under a condition, Arm's
+    // Level when Force is yes and SetLimits' second copy when Both is
+    // true, varies in size, so it is matched by its prefix and measured,
+    // even if packing it with trial values never includes the entry
+    let demo = demo_xtce();
+    for (command, bytes) in [
+        (
+            "Arm",
+            &b"\x11\x2e\xc0\x05\x00\x15\x0d\x01\x07\xa5\xa5\xa5\xa5\xa5\xa5\
+               \xa5\xa5\xa5\x0a\x5a\x5a\x5a\x5a\x5a\x5a\x5a\x5a\x50"[..],
+        ),
+        (
+            "SetLimits",
+            &b"\x11\x2e\xc0\x02\x00\x0b\x12\x01\x07\xff\xff\x00\x01\x07\xff\
+               \xfe\x00\x02"[..],
+        ),
+    ] {
+        let (ok, stderr) = run_on(
+            "xtce-conditional-entries",
+            &demo,
+            &format!(
+                "config log_user = false; \
+                 $c: /Demo/{} = expect within 1; \
+                 if $c == nomatch {{ exit 1; }} println $c;",
+                command
+            ),
+            bytes,
+        );
+        assert!(ok, "{}: {}", command, stderr);
+    }
 }

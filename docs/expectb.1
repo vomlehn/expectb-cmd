@@ -534,6 +534,21 @@ chooses to reach
 .Ar host .
 Each read gives one datagram, up to the read size; see
 .Fl m .
+.Ss Socket addresses
+.Ar host
+is a name, an IPv4 address, or an IPv6 address in brackets, as in
+.Ql [2001:db8::7]:7000 .
+A link-local IPv6 address needs its interface, as in
+.Ql [fe80::7%eth0]:7000 .
+.Ar port
+is a number, or a service name from
+.Pa /etc/services .
+IPv6 works wherever IPv4 does:
+.Ql [::1]
+is loopback, as 127.0.0.1 is, and
+.Ql [::]
+is every local address, as 0.0.0.0 is, which on most systems accepts
+IPv4 connections too.
 .Ss Socket attributes
 .Bl -tag -width protocol
 .It Ar family
@@ -1717,7 +1732,8 @@ and, for a socket,
 and
 .Cm local_port .
 .Cm peer_host
-is the host as given on the command line, or for a passive socket the
+is the host as given on the command line, an IPv6 address without its
+brackets, or for a passive socket the
 address the connection came from.
 .It Ic send_tty Ar text ... ;
 Like
@@ -3013,6 +3029,7 @@ expect "HELLO\er\en";
 Run it with:
 .Bd -literal -offset indent
 expectb hello.expectb socket:inet,dgram,udp 127.0.0.1:9999
+expectb hello.expectb socket:inet6,dgram,udp [::1]:9999
 .Ed
 .Pp
 Accept one TCP connection on port 8080, then answer each request until

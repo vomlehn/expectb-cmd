@@ -1651,9 +1651,15 @@ default, for none, to 1, as
 injected into what is read.
 On an I/O object that reads messages, such as a datagram socket, a
 message that would hold one or more errors, a chance of
-1 \- (1 \- rate)^bits for its whole length, is dropped, as a link that
-checks its frames would drop it; the length is the datagram's real one,
-which the read gives with it, even when the read is cut short.
+1 \- (1 \- rate)^bits for its whole length on the link, is dropped, as a
+link that checks its frames would drop it; the length is the datagram's
+real one, which the read gives with it, even when the read is cut short,
+plus its headers and trailers.
+For an IP socket these are UDP's 8 bytes, IPv4's 20 or IPv6's 40, unless
+the message itself holds them, as on a raw socket, and what
+.Cm link_overhead
+gives.
+A datagram sent in fragments counts one set of them.
 On a stream, each bit is flipped with that chance, before the bytes are
 matched or logged.
 .It Cm output_ber
@@ -1661,6 +1667,17 @@ the same, for what is written: a message that would hold an error isn't
 sent, though the
 .Ic send
 succeeds, and the bits of a stream are flipped before they are sent.
+.It Cm link_overhead
+the bytes the layers below IP add to each message on the link, for
+.Cm input_ber
+and
+.Cm output_ber ,
+a whole number, or
+.Cm none ,
+the default, for 18, Ethernet's header and frame check sequence, on an
+IP socket, or 0 if it uses loopback, and 0 on any other I/O object.
+A number is used on any I/O object that carries messages, loopback
+included, so that a test on one machine can stand in for a real link.
 .It Cm ber_seed
 a whole number, up to 2^53, that seeds the random numbers the injected
 errors come from, so that a run can be repeated; unless it is set, they

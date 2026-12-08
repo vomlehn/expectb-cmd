@@ -758,7 +758,7 @@ command             ::= name [ ":" decl-type ] "=" source
                       | name ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) item+ ";"
                       | ( "break" | "return" ) [ item+ ] ";"
                       | "fn" word "(" params ")" [ "->" type ] block
-                      | interact-expr
+                      | interact-expr | if-cmd | if-expect-cmd
                       | "interact" match-opt* ";"
                       | ( call-expr | "memory" | unpack-expr ) ";"
                       | "config" config-name "=" config-value+ ";"
@@ -769,7 +769,6 @@ command             ::= name [ ":" decl-type ] "=" source
                       | "expect" "continue" ";"
                       | "expect" match-opt* expect-expr ";"
                       | ( "expect_before" | "expect_after" ) "{" extra-clause* "}"
-                      | "if" item+ block [ else-part ]
                       | ( "loop" | "on_exit" ) "{" command* "}"
                       | "match" match-opt* "{" try-clause+ match-end* "}"
                       | ( "print" | "println" | "eprint" | "eprintln" | "send_tty" | "send_log" | "send" | "sleep" ) item+ ";"
@@ -814,8 +813,12 @@ call-expr           ::= "call" word "(" call-args ")"
 call-arg            ::= item+
                       | word
 call-args           ::= [ call-arg ( "," call-arg )* ]
-else-part           ::= "else" block
+if-cmd              ::= "if" item+ block [ else-part ]
+else-part           ::= "else" ( block | if-expect-cmd )
                       | "else" "if" item+ block [ else-part ]
+if-expect-cmd       ::= "if" "expect" match-opt* expect-expr block [ if-expect-else ]
+if-expect-else      ::= "else" ( block | if-cmd )
+                      | "else" "if" "expect" expect-expr block [ if-expect-else ]
 item                ::= string | name | "timeout" | "eof" | "overrun" | "nomatch" | "none" | "true" | "false" | number | based-number | call-expr | xtce-name | "-" | "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "|" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "!"
                       | ( "0x[" | "0d[" | "0b[" ) digits* "]"
                       | "." word
@@ -1107,11 +1110,111 @@ are those of
 .Ic expect .
 .Sx MATCHING
 says which input is consumed.
+.It Ic if expect Oo Ar options Oc Ar pattern No { Ar commands No } Oo Ic else if expect Ar pattern No { Ar commands No } ... Oc Oo Ic else No { Ar commands No } Oc
+The short form of a
+.Ic match
+for a simple choice: wait for input that
+.Ar pattern
+matches, and execute its commands.
+Each
+.Ic else if expect
+that follows it directly, or follows another that does, is another
+.Ic try
+of the same match, so its pattern is tried against the same input, and
+the first pattern in the order written that matches wins.
+The
+.Ic else
+commands run on anything but a match: no match, a timeout, the end of
+the input or an overrun, as a
+.Ic match Ns 's
+.Ic otherwise
+does when it has no clause for them.
+Without an
+.Ic else ,
+the script carries on after a timeout, the end of the input or an
+overrun, as after no match, without an error, as
+.Xr expect 1
+carries on after an
+.Ic expect
+whose patterns didn't match; a bare
+.Ic expect
+would fail instead.
+To fail, give an
+.Ic else
+that exits, as in the example below.
+.Pp
+The
+.Ic else
+may instead be an
+.Ic if
+that tests a condition, run when nothing matched, and that
+.Ic if
+may have an
+.Ic else if expect
+of its own.
+Such an
+.Ic else if expect ,
+after a condition, isn't a try of the first match: it is a new
+.Ic if expect ,
+which waits for new input, as what the first match read is gone.
+So in
+.Bd -literal -offset indent
+if expect "PONG" { ... }
+else if $retry { ... }
+else if expect "PING" { ... }
+.Ed
+.Pp
+a PING that the first match read isn't matched by the second; only
+another PING that comes after it is.
+.Pp
+The
+.Ar options
+are those of
+.Ic expect ,
+given once, after the first
+.Ic expect
+of a match, and apply to all its tries; an
+.Ic if expect
+after a condition, being a match of its own, takes its own.
+The clauses of
+.Ic expect_before
+and
+.Ic expect_after
+apply to it as to any match, and
+.Ic expect continue
+may be used in its commands and those of its
+.Ic else ,
+which are a match's tries and
+.Ic otherwise .
+Unlike a
+.Ic match ,
+an
+.Ic if expect
+binds no name for what it matched, as a
+.Ic try Ns \&( Ns Ar $name Ns \&)
+does, and can't be assigned; use a
+.Ic match
+for either.
+For example:
+.Bd -literal -offset indent
+send "ping\er\en";
+if expect "PONG" {
+    println "got PONG";
+} else if expect "PING" {
+    println "got PING";
+} else {
+    exit failure;
+}
+.Ed
 .It Ic expect continue ;
 In the commands of a
 .Ic try
 or
 .Ic otherwise ,
+including those of an
+.Ic if expect
+and its
+.Ic else ,
 or of a clause of
 .Ic expect_before
 or
@@ -1636,6 +1739,20 @@ or
 equals only the word for its kind; numbers compare as numbers.
 Pieces joined are compared in parentheses, as
 .Li if ($a \(dqllo\(dq) == \(dqhello\(dq { ... } .
+An
+.Ic else
+may be an
+.Ic if expect ,
+which waits for input, as
+.Li else if expect \(dqPONG\(dq { ... } ;
+like any
+.Ic if expect
+without an
+.Ic else
+of its own, it carries on after a timeout or the end of the input,
+without an error, rather than failing as a bare
+.Ic expect
+does.
 .It Ic call Ar function Ns ( Ar arg , ... ) ;
 Call a function, whose result isn't kept; with
 .Li $x = call ... ;

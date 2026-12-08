@@ -495,11 +495,10 @@ Matching works the same way for both; see
 .Bd -literal -offset indent
 socket[:family[,type[,protocol[,flags]]]] host:port
 .Ed
-.Bl -column "socket:inet6,stream,tcp" "unix, ..." -offset indent
+.Bl -column "socket:inet6,stream,tcp" "family" -offset indent
 .It Sy io-type Ta Sy family Ta Sy Connects to
 .It Li socket:inet,stream,tcp Ta Cm inet Ta a TCP port over IPv4
 .It Li socket:inet6,stream,tcp Ta Cm inet6 Ta a TCP port over IPv6
-.It Li socket:unix,stream Ta Cm unix Ta a Unix-domain stream socket, given by its path
 .El
 .Pp
 .Ar type
@@ -516,15 +515,12 @@ flag, it instead listens on
 and accepts one connection.
 .Ss Network I/O: datagram-oriented
 .Bd -literal -offset indent
-socket:family,type[,protocol] host:port [localhost:localport]
+socket:family,dgram[,udp] host:port [localhost:localport]
 .Ed
-.Bl -column "socket:inet,seqpacket,sctp" "seqpacket" -offset indent
-.It Sy io-type Ta Sy type Ta Sy Exchanges
-.It Li socket:inet,dgram,udp Ta Cm dgram Ta UDP datagrams over IPv4, or with Cm inet6 , No over IPv6
-.It Li socket:unix,dgram Ta Cm dgram Ta Unix-domain datagrams
-.It Li socket:inet,seqpacket,sctp Ta Cm seqpacket Ta SCTP messages
-.It Li socket:inet,raw, Ns Ar protocol Ta Cm raw Ta IP packets of a protocol, such as Cm icmp ; No usually needs privileges
-.It Li socket: Ns Ar family Ns ,rdm Ta Cm rdm Ta reliably delivered messages, where the family has them
+.Bl -column "socket:inet6,dgram,udp" "family" -offset indent
+.It Sy io-type Ta Sy family Ta Sy Exchanges
+.It Li socket:inet,dgram,udp Ta Cm inet Ta UDP datagrams over IPv4
+.It Li socket:inet6,dgram,udp Ta Cm inet6 Ta UDP datagrams over IPv6
 .El
 .Pp
 .Nm
@@ -533,40 +529,34 @@ connects the socket to
 so data is sent to that address and only data from it is received.
 The local end is bound to
 .Ar localhost : Ns Ar localport
-if given, or otherwise to an unused port on
-.Dq localhost .
+if given, or otherwise to an unused port on the address the system
+chooses to reach
+.Ar host .
 Each read gives one datagram, up to the read size; see
 .Fl m .
 .Ss Socket attributes
 .Bl -tag -width protocol
 .It Ar family
-The address family, such as
+The address family:
 .Cm inet ,
-.Cm inet6
-or
-.Cm unix .
-Most Linux address family names are accepted, without their
-.Dv AF_
-prefix.
+for IPv4, or
+.Cm inet6 ,
+for IPv6.
 If omitted, the family is chosen from the address.
 .It Ar type
 The socket type:
 .Cm stream
-(the default),
-.Cm dgram ,
-.Cm raw ,
-.Cm rdm
-or
-.Cm seqpacket .
+(the default) or
+.Cm dgram .
 .It Ar protocol
-A protocol name from
-.Pa /etc/protocols ,
-such as
-.Cm tcp ,
-.Cm udp
+.Cm tcp
+for
+.Cm stream ,
 or
-.Cm sctp .
-If omitted, the default protocol for the type is used.
+.Cm udp
+for
+.Cm dgram ,
+which may be omitted.
 .It Ar flags
 .Cm passive
 to wait for a connection rather than make one.
@@ -574,9 +564,20 @@ Only meaningful for
 .Cm stream
 sockets.
 .El
+.Pp
+Any other socket, such as a Unix-domain, raw or SCTP one, is an error
+here.
+A program can open and connect one, then run
+.Nm
+with it as an
+.Cm fd
+I/O object, which reads a datagram, raw or sequenced-packet socket a
+message at a time.
 .Ss Local I/O: stream-oriented
 These are file descriptors on this machine.
-All of them are stream-oriented.
+All of them are stream-oriented, but for an
+.Cm fd
+that is a datagram, raw or sequenced-packet socket.
 .Bl -column "pipe[:stderr]" "program [arg ...]" -offset indent
 .It Sy io-type Ta Sy io-args Ta Sy Talks to
 .It Li tty[:line] Ta Ar device Ta a serial line, such as Pa /dev/ttyUSB0

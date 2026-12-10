@@ -37,7 +37,11 @@ pub enum ExpectbAppError {
     #[error("No command file given")]
     MissingCmdfile,
 
-    #[error("No I/O type given")]
+    #[error(
+        "No I/O type given: name the I/O object to talk over after the \
+         script, such as \"pipe cat\"; expectb(1) lists them under I/O \
+         OBJECTS"
+    )]
     MissingIoType,
 
     // FIXME: this probably shouldn't have Lexer things like Tok, LexicalError, etc
@@ -126,11 +130,45 @@ pub enum ExpectbAppError {
     )]
     XtceStdinTwice,
 
-    #[error("Unknown I/O type \"{0}\"")]
+    #[error(
+        "Unknown I/O type \"{0}\"; expectb(1) lists them under I/O OBJECTS"
+    )]
     UnknownIoType(String),
 
     #[error("Unable to create {0} I/O object: {1}")]
     IoCreateFailed(String, ExpectbExecutorError),
+}
+
+/// How expectb exits when the command line is wrong, as clap exits when
+/// it finds the mistake itself
+const EXIT_USAGE: i32 = 2;
+
+impl ExpectbAppError {
+    /// Tell whether the error is a mistake in the command line rather
+    /// than in the script or the run, so that it exits as clap's own
+    /// usage errors do.
+    ///
+    /// # Returns
+    ///
+    /// True for a usage error.
+    fn is_usage(&self) -> bool {
+        matches!(
+            self,
+            ExpectbAppError::MissingCmdfile
+                | ExpectbAppError::MissingIoType
+                | ExpectbAppError::UnknownIoType(_)
+                | ExpectbAppError::InvalidMaxRetries(_)
+                | ExpectbAppError::InvalidTimeout(_)
+                | ExpectbAppError::InvalidMaxBuffer(_)
+                | ExpectbAppError::InvalidMaxMatchMemory(_)
+                | ExpectbAppError::InvalidExpectTtyMax(_)
+                | ExpectbAppError::InvalidMatchMax(_)
+                | ExpectbAppError::InvalidVar(_)
+                | ExpectbAppError::InvalidMemAlloc(_)
+                | ExpectbAppError::InvalidRecursion(_)
+                | ExpectbAppError::InvalidStackCheck(_)
+        )
+    }
 }
 
 /// Count every allocation, so that --mem-alloc=parsing-only can be
@@ -142,8 +180,15 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     let args_as_str: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let status = match expectb_app_from_args(args_as_str) {
+        // Named as other programs name themselves in their errors, so a
+        // message in a log or a pipeline says where it came from
+        Err(e) if e.is_usage() => {
+            eprintln!("expectb: {}", e);
+            eprintln!("For more information try --help");
+            EXIT_USAGE
+        }
         Err(e) => {
-            eprintln!("Final status is an error: {}", e);
+            eprintln!("expectb: {}", e);
             EXIT_FAILURE
         }
         Ok(true) => EXIT_SUCCESS,
@@ -2973,7 +3018,8 @@ mod tests {
         let r = run("expect ^ 0x[48 69]; send 0x[aa];", vec![Some(b"Hx")]);
         match r.result {
             Err(ExpectbExecutorError::ExpectMismatch(expected, received)) => {
-                assert_eq!(expected, "^ 0x[48 69]");
+                // Bytes that can be are shown as a text string, for a person
+                assert_eq!(expected, "^ \"Hi\"");
                 assert_eq!(received, b"Hx".to_vec());
             }
             other => panic!("expected a mismatch, got {:?}", other),
@@ -2986,7 +3032,7 @@ mod tests {
         let r = run("expect 0x[48 69];", vec![Some(b"H"), None]);
         match r.result {
             Err(ExpectbExecutorError::ExpectTimeout(expected, received)) => {
-                assert_eq!(expected, "0x[48 69]");
+                assert_eq!(expected, "\"Hi\"");
                 assert_eq!(received, b"H".to_vec());
             }
             other => panic!("expected a timeout, got {:?}", other),
@@ -3664,7 +3710,7 @@ mod tests {
             .contains("Invalid repetition"));
         assert!(parse_error("expect 0x[39-30];")
             .contains("Invalid byte range 39-30"));
-        assert!(parse_error("send 0x[30-39];").contains("Unrecognized token"));
+        assert!(parse_error("send 0x[30-39];").contains("can't come here"));
     }
 
     #[test]

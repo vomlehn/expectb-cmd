@@ -56,8 +56,7 @@ dual licensed as above, without any additional terms or conditions.
     - `libexpectb`, the same version: the submodule beside this one in an
       [expectb](https://github.com/vomlehn/expectb) checkout; Cargo builds
       it.
-    - for libexpectb, a tcs-xtce checkout beside expectb's,
-      `../tcs-xtce`; not supplied.
+    - for libexpectb, `tcsxtce-parse`: crates.io; Cargo fetches it.
     - `clap`, `dns-lookup`, `libc`, `nix` and `thiserror`: crates.io; Cargo
       fetches them.
 

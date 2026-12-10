@@ -26,6 +26,8 @@ parsing, matching and I/O; this crate is the command line around it.
 | `docs/expectb.1` | the manual page: the options, the I/O types and the script language |
 | `tests/` | tests that run the command from outside, some at a pseudo-terminal |
 
+Table: What is here
+
 It is normally built as part of
 [expectb](https://github.com/vomlehn/expectb), which holds it and
 libexpectb as submodules, with the design documents, examples and

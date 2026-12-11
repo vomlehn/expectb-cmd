@@ -455,16 +455,16 @@ fn invalid_values_in_a_packet_stop_the_script() {
     assert!(!ok, "{}", stderr);
 }
 
-/// Give the path of tcs-xtce's demonstration mission, in the tcs-xtce
-/// checkout beside expectb's, which has a container of each kind that
-/// tcs-xtce tests.
+/// Give the path of the demonstration mission these tests use: the part
+/// of tcs-xtce's that they name, kept here so that they don't change as
+/// that mission grows.
 ///
 /// # Returns
 ///
 /// The path.
 fn demo_xtce() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tcs-xtce/tests/mission/demo.xtce")
+        .join("tests/xtce/demo.xtce")
         .to_string_lossy()
         .into_owned()
 }

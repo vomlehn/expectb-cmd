@@ -1,0 +1,669 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The part of tcs-xtce's demonstration mission that expectb's tests
+     use, so that they don't change as that mission grows: the
+     containers and meta-commands the tests name (Fill, Pairs, Plan,
+     Reboot, Arm, SetLimits, SetManyLimits, SetMode, SetWide, ZipBlock)
+     and everything they refer to, cut from tcs-xtce's
+     tests/mission/demo.xtce as it was at tcs-xtce e358f3d. A test that
+     names another item of that mission adds it here, from there. -->
+<SpaceSystem xmlns="http://www.omg.org/spec/XTCE/20250214" name="Demo">
+  <TelemetryMetaData>
+    <ParameterTypeSet>
+      <IntegerParameterType name="U3" signed="false">
+        <IntegerDataEncoding sizeInBits="3"/>
+      </IntegerParameterType>
+      <EnumeratedParameterType name="PacketTypeType">
+        <IntegerDataEncoding sizeInBits="1"/>
+        <EnumerationList>
+          <Enumeration value="0" label="TM"/>
+          <Enumeration value="1" label="TC"/>
+        </EnumerationList>
+      </EnumeratedParameterType>
+      <BooleanParameterType name="FlagType">
+        <IntegerDataEncoding sizeInBits="1"/>
+      </BooleanParameterType>
+      <IntegerParameterType name="U11" signed="false">
+        <IntegerDataEncoding sizeInBits="11"/>
+      </IntegerParameterType>
+      <EnumeratedParameterType name="SeqFlagsType">
+        <IntegerDataEncoding sizeInBits="2"/>
+        <EnumerationList>
+          <Enumeration value="0" label="Continuation"/>
+          <Enumeration value="1" label="First"/>
+          <Enumeration value="2" label="Last"/>
+          <Enumeration value="3" label="Unsegmented"/>
+        </EnumerationList>
+      </EnumeratedParameterType>
+      <IntegerParameterType name="U14" signed="false">
+        <IntegerDataEncoding sizeInBits="14"/>
+      </IntegerParameterType>
+      <IntegerParameterType name="U16" signed="false">
+        <IntegerDataEncoding sizeInBits="16"/>
+      </IntegerParameterType>
+      <IntegerParameterType name="S16">
+        <IntegerDataEncoding sizeInBits="16" encoding="twosComplement"/>
+      </IntegerParameterType>
+      <IntegerParameterType name="S12SignMagnitude">
+        <IntegerDataEncoding sizeInBits="12" encoding="signMagnitude"/>
+      </IntegerParameterType>
+      <EnumeratedParameterType name="ModeType">
+        <IntegerDataEncoding sizeInBits="8"/>
+        <EnumerationList>
+          <Enumeration value="0" label="Safe"/>
+          <Enumeration value="1" label="Nominal"/>
+          <Enumeration value="2" label="Science"/>
+          <Enumeration value="16" maxValue="31" label="Error"/>
+        </EnumerationList>
+      </EnumeratedParameterType>
+      <StringParameterType name="CStringType">
+        <StringDataEncoding encoding="US-ASCII">
+          <Variable maxSizeInBits="128">
+            <TerminationChar>00</TerminationChar>
+          </Variable>
+        </StringDataEncoding>
+      </StringParameterType>
+      <IntegerParameterType name="U4" signed="false">
+        <IntegerDataEncoding sizeInBits="4"/>
+      </IntegerParameterType>
+      <IntegerParameterType name="U8" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </IntegerParameterType>
+      <AggregateParameterType name="PositionType">
+        <MemberList>
+          <Member name="X" typeRef="S16"/>
+          <Member name="Y" typeRef="S16"/>
+        </MemberList>
+      </AggregateParameterType>
+      <AggregateParameterType name="TargetType">
+        <MemberList>
+          <Member name="Id" typeRef="U4"/>
+          <Member name="Mode" typeRef="ModeType"/>
+          <Member name="Name" typeRef="CStringType"/>
+          <Member name="Where" typeRef="PositionType"/>
+          <!-- Two members, not an array: XTCE's MemberType allows no
+               array types. -->
+          <Member name="Weight0" typeRef="U4"/>
+          <Member name="Weight1" typeRef="U4"/>
+        </MemberList>
+      </AggregateParameterType>
+      <BinaryParameterType name="Blob4Type">
+        <BinaryDataEncoding>
+          <SizeInBits>
+            <FixedValue>32</FixedValue>
+          </SizeInBits>
+        </BinaryDataEncoding>
+      </BinaryParameterType>
+    </ParameterTypeSet>
+    <ParameterSet>
+      <Parameter name="Version" parameterTypeRef="U3"/>
+      <Parameter name="PacketType" parameterTypeRef="PacketTypeType"/>
+      <Parameter name="SecHdrFlag" parameterTypeRef="FlagType"/>
+      <Parameter name="APID" parameterTypeRef="U11"/>
+      <Parameter name="SeqFlags" parameterTypeRef="SeqFlagsType"/>
+      <Parameter name="SeqCount" parameterTypeRef="U14"/>
+      <!-- CCSDS: bytes in the packet data field, minus 1.  XTCE can't say
+           that a field is its packet's length, so this is an ordinary field
+           that the application sets. -->
+      <Parameter name="PacketLength" parameterTypeRef="U16"/>
+      <Parameter name="Mode" parameterTypeRef="ModeType"/>
+      <Parameter name="Offset" parameterTypeRef="S12SignMagnitude"/>
+      <Parameter name="Data" parameterTypeRef="Blob4Type"/>
+      <Parameter name="ZipA" parameterTypeRef="U16"/>
+      <Parameter name="ZipB" parameterTypeRef="U8"/>
+    </ParameterSet>
+    <ContainerSet>
+      <SequenceContainer name="CCSDSPacket" abstract="true">
+        <EntryList>
+          <ParameterRefEntry parameterRef="Version"/>
+          <ParameterRefEntry parameterRef="PacketType"/>
+          <ParameterRefEntry parameterRef="SecHdrFlag"/>
+          <ParameterRefEntry parameterRef="APID"/>
+          <ParameterRefEntry parameterRef="SeqFlags"/>
+          <ParameterRefEntry parameterRef="SeqCount"/>
+          <ParameterRefEntry parameterRef="PacketLength"/>
+        </EntryList>
+      </SequenceContainer>
+      <!-- TailFlag ends 4 bits before TailData starts, and TailSum ends a
+           byte before the end of the packet, whose size varies. -->
+      <!-- Its own entries are transformed: every byte is doubled on the
+           wire, which the application's Shrink undoes when decoding and
+           its Expand does when encoding. -->
+      <SequenceContainer name="ZipBlock">
+        <BinaryEncoding>
+          <FromBinaryTransformAlgorithm name="Shrink"/>
+          <ToBinaryTransformAlgorithm name="Expand"/>
+        </BinaryEncoding>
+        <EntryList>
+          <ParameterRefEntry parameterRef="ZipA"/>
+          <ParameterRefEntry parameterRef="ZipB"/>
+        </EntryList>
+        <BaseContainer containerRef="CCSDSPacket">
+          <RestrictionCriteria>
+            <Comparison parameterRef="APID" value="600"/>
+          </RestrictionCriteria>
+        </BaseContainer>
+      </SequenceContainer>
+    </ContainerSet>
+  </TelemetryMetaData>
+  <CommandMetaData>
+    <ParameterTypeSet>
+      <IntegerParameterType name="ChecksumType" signed="false">
+        <IntegerDataEncoding sizeInBits="16"/>
+      </IntegerParameterType>
+      <IntegerParameterType name="TrailerKindType" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </IntegerParameterType>
+    </ParameterTypeSet>
+    <ParameterSet>
+      <Parameter name="PairA" parameterTypeRef="TrailerKindType"/>
+      <Parameter name="PairB" parameterTypeRef="ChecksumType"/>
+    </ParameterSet>
+    <ArgumentTypeSet>
+      <IntegerArgumentType name="U11Arg" signed="false">
+        <IntegerDataEncoding sizeInBits="11"/>
+      </IntegerArgumentType>
+      <IntegerArgumentType name="U14Arg" signed="false">
+        <IntegerDataEncoding sizeInBits="14"/>
+      </IntegerArgumentType>
+      <IntegerArgumentType name="U16Arg" signed="false">
+        <IntegerDataEncoding sizeInBits="16"/>
+      </IntegerArgumentType>
+      <IntegerArgumentType name="OpcodeType" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </IntegerArgumentType>
+      <IntegerArgumentType name="LevelType" sizeInBits="16">
+        <IntegerDataEncoding sizeInBits="8">
+          <DefaultCalibrator>
+            <PolynomialCalibrator>
+              <Term coefficient="10" exponent="0"/>
+              <Term coefficient="2" exponent="1"/>
+            </PolynomialCalibrator>
+          </DefaultCalibrator>
+        </IntegerDataEncoding>
+      </IntegerArgumentType>
+      <BinaryArgumentType name="SettingType">
+        <BinaryDataEncoding>
+          <SizeInBits>
+            <DiscreteLookupList defaultValue="8">
+              <DiscreteLookup value="0">
+                <Comparison value="Safe">
+                  <ArgumentInstanceRef argumentRef="Mode"/>
+                </Comparison>
+              </DiscreteLookup>
+              <DiscreteLookup value="24">
+                <Comparison value="Science">
+                  <ArgumentInstanceRef argumentRef="Mode"/>
+                </Comparison>
+              </DiscreteLookup>
+            </DiscreteLookupList>
+          </SizeInBits>
+        </BinaryDataEncoding>
+      </BinaryArgumentType>
+      <BinaryArgumentType name="OpenDataType">
+        <BinaryDataEncoding>
+          <SizeInBits>
+            <DiscreteLookupList defaultValue="0">
+              <DiscreteLookup value="16">
+                <BooleanExpression>
+                  <Condition>
+                    <ArgumentInstanceRef argumentRef="Lo"/>
+                    <ComparisonOperator>&lt;</ComparisonOperator>
+                    <ArgumentInstanceRef argumentRef="Hi"/>
+                  </Condition>
+                </BooleanExpression>
+              </DiscreteLookup>
+            </DiscreteLookupList>
+          </SizeInBits>
+        </BinaryDataEncoding>
+      </BinaryArgumentType>
+      <!-- The rest of Poke's data field, which PacketLength sizes: it
+           counts the opcode, the level and these bytes, less 1. -->
+      <BinaryArgumentType name="PokeDataType">
+        <BinaryDataEncoding>
+          <SizeInBits>
+            <DynamicValue>
+              <ArgumentInstanceRef argumentRef="PacketLength"/>
+              <LinearAdjustment slope="8" intercept="-8"/>
+            </DynamicValue>
+          </SizeInBits>
+        </BinaryDataEncoding>
+      </BinaryArgumentType>
+      <EnumeratedArgumentType name="ModeArgType">
+        <IntegerDataEncoding sizeInBits="8"/>
+        <EnumerationList>
+          <Enumeration value="0" label="Safe"/>
+          <Enumeration value="1" label="Nominal"/>
+          <Enumeration value="2" label="Science"/>
+        </EnumerationList>
+      </EnumeratedArgumentType>
+      <FloatArgumentType name="DelayType">
+        <IntegerDataEncoding sizeInBits="16">
+          <DefaultCalibrator>
+            <PolynomialCalibrator>
+              <Term coefficient="0.1" exponent="1"/>
+            </PolynomialCalibrator>
+          </DefaultCalibrator>
+        </IntegerDataEncoding>
+      </FloatArgumentType>
+      <BooleanArgumentType name="ForceType" zeroStringValue="no"
+          oneStringValue="yes">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </BooleanArgumentType>
+      <StringArgumentType name="ReasonType">
+        <StringDataEncoding>
+          <Variable maxSizeInBits="128">
+            <LeadingSize sizeInBitsOfSizeTag="16"/>
+          </Variable>
+        </StringDataEncoding>
+      </StringArgumentType>
+      <IntegerArgumentType name="WordCountType" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+        <ValidRangeSet>
+          <ValidRange minInclusive="1" maxInclusive="4"/>
+        </ValidRangeSet>
+      </IntegerArgumentType>
+      <ArrayArgumentType name="SlotsType" arrayTypeRef="OpcodeType">
+        <DimensionList>
+          <Dimension>
+            <StartingIndex>
+              <FixedValue>0</FixedValue>
+            </StartingIndex>
+            <EndingIndex>
+              <FixedValue>5</FixedValue>
+            </EndingIndex>
+          </Dimension>
+        </DimensionList>
+      </ArrayArgumentType>
+      <AggregateArgumentType name="LegType">
+        <MemberList>
+          <Member name="Mode" typeRef="ModeArgType"/>
+          <Member name="Count" typeRef="WordCountType"/>
+        </MemberList>
+      </AggregateArgumentType>
+      <IntegerArgumentType name="LevelArgType" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </IntegerArgumentType>
+      <IntegerArgumentType name="LimitArgType">
+        <IntegerDataEncoding sizeInBits="16" encoding="twosComplement"/>
+      </IntegerArgumentType>
+      <IntegerArgumentType name="LimitKindArgType" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </IntegerArgumentType>
+      <BooleanArgumentType name="BothArgType">
+        <IntegerDataEncoding sizeInBits="8"/>
+      </BooleanArgumentType>
+      <IntegerArgumentType name="WideArgType">
+        <IntegerDataEncoding sizeInBits="96" encoding="twosComplement"/>
+        <ValidRangeSet>
+          <ValidRange minInclusive="-1000000000000000000"
+              maxInclusive="1000000000000000000"/>
+        </ValidRangeSet>
+      </IntegerArgumentType>
+      <IntegerArgumentType name="WideKeyType" signed="false">
+        <IntegerDataEncoding sizeInBits="136"
+            byteOrder="leastSignificantByteFirst"/>
+      </IntegerArgumentType>
+    </ArgumentTypeSet>
+    <MetaCommandSet>
+      <MetaCommand name="CCSDSCommand" abstract="true">
+        <ArgumentList>
+          <Argument name="APID" argumentTypeRef="U11Arg"/>
+          <Argument name="SeqCount" argumentTypeRef="U14Arg"/>
+          <!-- CCSDS: bytes in the packet data field, minus 1: an ordinary
+               argument, but for commands whose data it sizes. -->
+          <Argument name="PacketLength" argumentTypeRef="U16Arg"/>
+          <Argument name="Opcode" argumentTypeRef="OpcodeType"/>
+        </ArgumentList>
+        <CommandContainer name="CCSDSCommandContainer">
+          <EntryList>
+            <FixedValueEntry name="Version" binaryValue="00" sizeInBits="3"/>
+            <FixedValueEntry name="PacketType" binaryValue="01" sizeInBits="1"/>
+            <FixedValueEntry name="SecHdrFlag" binaryValue="00" sizeInBits="1"/>
+            <ArgumentRefEntry argumentRef="APID"/>
+            <FixedValueEntry name="SeqFlags" binaryValue="03" sizeInBits="2"/>
+            <ArgumentRefEntry argumentRef="SeqCount"/>
+            <ArgumentRefEntry argumentRef="PacketLength"/>
+            <ArgumentRefEntry argumentRef="Opcode"/>
+          </EntryList>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="SetMode">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="300"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="1"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Mode" argumentTypeRef="ModeArgType"/>
+        </ArgumentList>
+        <CommandContainer name="SetModeContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Mode"/>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="Reboot">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="300"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="2"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Delay" argumentTypeRef="DelayType"/>
+          <Argument name="Force" argumentTypeRef="ForceType"/>
+          <Argument name="Reason" argumentTypeRef="ReasonType"/>
+        </ArgumentList>
+        <CommandContainer name="RebootContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Delay"/>
+            <ArgumentRefEntry argumentRef="Force"/>
+            <ArgumentRefEntry argumentRef="Reason"/>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="Tune">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="7"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Mode" argumentTypeRef="ModeArgType"/>
+          <Argument name="Setting" argumentTypeRef="SettingType"/>
+        </ArgumentList>
+        <CommandContainer name="TuneContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Mode"/>
+            <ArgumentRefEntry argumentRef="Setting"/>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="Plan">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="8"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Leg" argumentTypeRef="LegType"/>
+          <Argument name="Points" argumentTypeRef="U16Arg"/>
+        </ArgumentList>
+        <CommandContainer name="PlanContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Leg"/>
+            <ArgumentRefEntry argumentRef="Points">
+              <RepeatEntry>
+                <Count>
+                  <DynamicValue>
+                    <ArgumentInstanceRef argumentRef="Leg.Count"/>
+                  </DynamicValue>
+                </Count>
+              </RepeatEntry>
+            </ArgumentRefEntry>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="Open">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="9"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Lo" argumentTypeRef="OpcodeType"/>
+          <Argument name="Hi" argumentTypeRef="OpcodeType"/>
+          <Argument name="Data" argumentTypeRef="OpenDataType"/>
+        </ArgumentList>
+        <CommandContainer name="OpenContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Lo"/>
+            <ArgumentRefEntry argumentRef="Hi"/>
+            <ArgumentRefEntry argumentRef="Data"/>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="Fill">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="10"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Last" argumentTypeRef="WordCountType"/>
+          <Argument name="Slots" argumentTypeRef="SlotsType"/>
+        </ArgumentList>
+        <CommandContainer name="FillContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Last"/>
+            <ArrayArgumentRefEntry argumentRef="Slots">
+              <DimensionList>
+                <Dimension>
+                  <StartingIndex>
+                    <FixedValue>2</FixedValue>
+                  </StartingIndex>
+                  <EndingIndex>
+                    <DynamicValue>
+                      <ArgumentInstanceRef argumentRef="Last"/>
+                    </DynamicValue>
+                  </EndingIndex>
+                </Dimension>
+              </DimensionList>
+            </ArrayArgumentRefEntry>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="Poke">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="6"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Level" argumentTypeRef="LevelType"/>
+          <Argument name="Data" argumentTypeRef="PokeDataType"/>
+        </ArgumentList>
+        <CommandContainer name="PokeContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Level"/>
+            <ArgumentRefEntry argumentRef="Data"/>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <!-- Level is sent only when Force is yes; two copies of a 72-bit
+           pattern, 4 bits apart, end it. -->
+      <MetaCommand name="Arm">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="13"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Force" argumentTypeRef="ForceType"/>
+          <Argument name="Level" argumentTypeRef="LevelArgType"/>
+        </ArgumentList>
+        <CommandContainer name="ArmContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Force"/>
+            <ArgumentRefEntry argumentRef="Level">
+              <IncludeCondition>
+                <BooleanExpression>
+                  <Condition>
+                    <ArgumentInstanceRef argumentRef="Force"/>
+                    <ComparisonOperator>==</ComparisonOperator>
+                    <Value>yes</Value>
+                  </Condition>
+                </BooleanExpression>
+              </IncludeCondition>
+            </ArgumentRefEntry>
+            <FixedValueEntry name="Pattern" binaryValue="A5A5A5A5A5A5A5A5A5"
+                sizeInBits="72">
+              <RepeatEntry>
+                <Count>
+                  <FixedValue>2</FixedValue>
+                </Count>
+                <Offset>
+                  <FixedValue>4</FixedValue>
+                </Offset>
+              </RepeatEntry>
+            </FixedValueEntry>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <!-- PairCount copies of Pair, from the CommandContainerSet. -->
+      <MetaCommand name="Pairs">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="16"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="PairCount" argumentTypeRef="WordCountType"/>
+        </ArgumentList>
+        <CommandContainer name="PairsContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="PairCount"/>
+            <ContainerRefEntry containerRef="Pair">
+              <RepeatEntry>
+                <Count>
+                  <DynamicValue>
+                    <ArgumentInstanceRef argumentRef="PairCount"/>
+                  </DynamicValue>
+                </Count>
+              </RepeatEntry>
+            </ContainerRefEntry>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="SetWide">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="17"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Offset" argumentTypeRef="WideArgType"/>
+          <Argument name="Key" argumentTypeRef="WideKeyType"/>
+        </ArgumentList>
+        <CommandContainer name="SetWideContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Offset"/>
+            <ArgumentRefEntry argumentRef="Key"/>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <!-- Limits is a fragment that commands include: its container
+           extends LimitsBase's, and its assignment fixes LimitKind. -->
+      <MetaCommand name="LimitsBase" abstract="true">
+        <ArgumentList>
+          <Argument name="LimitKind" argumentTypeRef="LimitKindArgType"/>
+        </ArgumentList>
+        <CommandContainer name="LimitsBaseContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="LimitKind"/>
+          </EntryList>
+        </CommandContainer>
+      </MetaCommand>
+      <MetaCommand name="Limits" abstract="true">
+        <BaseMetaCommand metaCommandRef="LimitsBase">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="LimitKind" argumentValue="7"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Lo" argumentTypeRef="LimitArgType"/>
+          <Argument name="Hi" argumentTypeRef="LimitArgType"/>
+        </ArgumentList>
+        <CommandContainer name="LimitsContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Lo"/>
+            <ArgumentRefEntry argumentRef="Hi"/>
+          </EntryList>
+          <BaseContainer containerRef="LimitsBaseContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <!-- Includes Limits' container, and a second copy when Both: there,
+           in a condition, LimitKind is checked rather than fixed. -->
+      <MetaCommand name="SetLimits">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="18"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="Both" argumentTypeRef="BothArgType"/>
+        </ArgumentList>
+        <CommandContainer name="SetLimitsContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="Both"/>
+            <ContainerRefEntry containerRef="LimitsContainer"/>
+            <ContainerRefEntry containerRef="LimitsContainer">
+              <IncludeCondition>
+                <Comparison value="true">
+                  <ArgumentInstanceRef argumentRef="Both"/>
+                </Comparison>
+              </IncludeCondition>
+            </ContainerRefEntry>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+      <!-- LimitsCount copies of Limits' container; each LimitKind must be
+           7. -->
+      <MetaCommand name="SetManyLimits">
+        <BaseMetaCommand metaCommandRef="CCSDSCommand">
+          <ArgumentAssignmentList>
+            <ArgumentAssignment argumentName="APID" argumentValue="302"/>
+            <ArgumentAssignment argumentName="Opcode" argumentValue="19"/>
+          </ArgumentAssignmentList>
+        </BaseMetaCommand>
+        <ArgumentList>
+          <Argument name="LimitsCount" argumentTypeRef="WordCountType"/>
+        </ArgumentList>
+        <CommandContainer name="SetManyLimitsContainer">
+          <EntryList>
+            <ArgumentRefEntry argumentRef="LimitsCount"/>
+            <ContainerRefEntry containerRef="LimitsContainer">
+              <RepeatEntry>
+                <Count>
+                  <DynamicValue>
+                    <ArgumentInstanceRef argumentRef="LimitsCount"/>
+                  </DynamicValue>
+                </Count>
+              </RepeatEntry>
+            </ContainerRefEntry>
+          </EntryList>
+          <BaseContainer containerRef="CCSDSCommandContainer"/>
+        </CommandContainer>
+      </MetaCommand>
+    </MetaCommandSet>
+    <CommandContainerSet>
+      <CommandContainer name="Pair">
+        <EntryList>
+          <ParameterRefEntry parameterRef="PairA"/>
+          <ParameterRefEntry parameterRef="PairB"/>
+        </EntryList>
+      </CommandContainer>
+    </CommandContainerSet>
+  </CommandMetaData>
+</SpaceSystem>

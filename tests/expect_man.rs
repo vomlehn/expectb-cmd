@@ -33,7 +33,7 @@ use common::{
 fn run_example(example: &str, dir: &TestDir) -> Terminal {
     let script = examples().join(format!("{}.expectb", example));
     let responder = runners().join("responder.py");
-    let log = responder_log(&dir);
+    let log = responder_log(dir);
     on_pty(
         &["python3", responder.to_str().unwrap(), example, &log],
         &[script.to_str().unwrap()],

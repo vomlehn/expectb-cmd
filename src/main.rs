@@ -212,9 +212,7 @@ fn main() {
 ///
 /// Returns an error if the script can't be read, compiled or executed, or
 /// the command line is invalid.
-fn expectb_app_from_args<'a>(
-    args: Vec<&'a str>,
-) -> Result<bool, ExpectbAppError> {
+fn expectb_app_from_args(args: Vec<&str>) -> Result<bool, ExpectbAppError> {
     let app = parse_cmdline(&args);
     let invocation = Invocation::from_matches(&app)?;
     check_xtce_stdin(&app, &invocation)?;
@@ -1414,11 +1412,11 @@ mod tests {
     fn test_parse_timeout() {
         use super::parse_timeout;
         assert_eq!(
-            Duration::from(parse_timeout(None).unwrap().unwrap()),
+            parse_timeout(None).unwrap().unwrap(),
             Duration::from_secs(10)
         );
         assert_eq!(
-            Duration::from(parse_timeout(Some("2.5")).unwrap().unwrap()),
+            parse_timeout(Some("2.5")).unwrap().unwrap(),
             Duration::from_millis(2500)
         );
         assert!(parse_timeout(Some("none")).unwrap().is_none());

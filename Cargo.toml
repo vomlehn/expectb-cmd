@@ -25,3 +25,11 @@ thiserror = "1"
 # The tests share libexpectb's test helpers, such as TestDir
 [dev-dependencies]
 libexpectb = { path = "../libexpectb", features = ["test-util"] }
+
+# Clippy's settings. This crate is also built on its own, outside expectb's
+# workspace, so they are stated here rather than inherited: each argument
+# in a doc comment's # Arguments list continues in its description's
+# column, as the TCS projects' documentation rule has it, which is deeper
+# than this lint's two spaces.
+[lints.clippy]
+doc_overindented_list_items = "allow"

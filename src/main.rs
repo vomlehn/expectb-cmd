@@ -4,7 +4,7 @@
 
 use clap::{App, Arg, ArgMatches};
 use libc::{EXIT_FAILURE, EXIT_SUCCESS};
-use std::fs::read_to_string;
+use std::fs;
 use std::io::{self, Read, Write};
 use std::time::Duration;
 use std::{env, process};
@@ -33,6 +33,22 @@ use libexpectb::{
 pub enum ExpectbAppError {
     #[error("Unable to read command file {0}: {1}")]
     CantReadCommandFile(String, io::Error),
+
+    #[error(
+        "{0} looks like UTF-16 text, as it starts with a UTF-16 byte \
+         order mark, but expectb scripts must be UTF-8; convert it with \
+         iconv -f UTF-16 -t UTF-8, as in: iconv -f UTF-16 -t UTF-8 \
+         old-script > new-script"
+    )]
+    ScriptIsUtf16(String),
+
+    #[error(
+        "{0}, line {1}, column {2}: this byte isn't part of a UTF-8 \
+         character, but expectb scripts must be UTF-8 text; convert the \
+         script from the encoding it was written in with iconv, as in: \
+         iconv -f LATIN1 -t UTF-8 old-script > new-script"
+    )]
+    ScriptNotUtf8(String, usize, usize),
 
     #[error("No command file given")]
     MissingCmdfile,
@@ -301,7 +317,8 @@ impl<'a> Invocation<'a> {
 /// # Errors
 ///
 /// Returns `CantReadCommandFile` if the command file or standard input
-/// can't be read.
+/// can't be read, and the errors of `script_text` if what was read isn't
+/// UTF-8.
 fn read_script(invocation: &Invocation) -> Result<String, ExpectbAppError> {
     let mut script = String::new();
     for command in &invocation.commands {
@@ -309,22 +326,68 @@ fn read_script(invocation: &Invocation) -> Result<String, ExpectbAppError> {
         script.push('\n');
     }
 
-    let result = match invocation.cmdfile {
+    let (name, result) = match invocation.cmdfile {
         None => return Ok(script),
-        Some("-") => io::stdin().read_to_string(&mut script).map(|_| ()),
-        Some(cmdfile) => {
-            read_to_string(cmdfile).map(|text| script.push_str(&text))
+        Some("-") => {
+            let mut bytes = Vec::new();
+            let result = io::stdin().read_to_end(&mut bytes).map(|_| bytes);
+            ("standard input", result)
         }
+        Some(cmdfile) => (cmdfile, fs::read(cmdfile)),
     };
 
-    result.map_err(|e| {
-        let name = match invocation.cmdfile {
-            Some("-") => "standard input",
-            cmdfile => cmdfile.unwrap_or(""),
-        };
+    let bytes = result.map_err(|e| {
         ExpectbAppError::CantReadCommandFile(name.to_string(), e)
     })?;
+    script.push_str(&script_text(name, bytes)?);
     Ok(script)
+}
+
+/// Turn the bytes of a script into its text. Scripts are UTF-8 only,
+/// whatever the system's encoding, so that a script means the same on
+/// every machine. A UTF-8 byte order mark at the start is skipped, as
+/// Rust's and Python's compilers skip it, and positions count from after
+/// it.
+///
+/// # Arguments
+///
+/// * `name`  - Where the bytes came from, as the user named it, for
+///             messages
+/// * `bytes` - The script as read
+///
+/// # Returns
+///
+/// The script's text, without a byte order mark.
+///
+/// # Errors
+///
+/// Returns `ScriptIsUtf16` if the bytes start with a UTF-16 byte order
+/// mark, and otherwise `ScriptNotUtf8`, with the line and column (in
+/// characters, from 1) of the first byte that isn't UTF-8, if they
+/// aren't UTF-8.
+fn script_text(
+    name: &str,
+    mut bytes: Vec<u8>,
+) -> Result<String, ExpectbAppError> {
+    const UTF8_BOM: &[u8] = &[0xef, 0xbb, 0xbf];
+    if bytes.starts_with(UTF8_BOM) {
+        bytes.drain(..UTF8_BOM.len());
+    }
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        return Err(ExpectbAppError::ScriptIsUtf16(name.to_string()));
+    }
+
+    String::from_utf8(bytes).map_err(|e| {
+        let good = e.utf8_error().valid_up_to();
+        // The bytes before the first bad one are UTF-8, so they can be
+        // counted in characters
+        let before = std::str::from_utf8(&e.as_bytes()[..good])
+            .expect("bytes before valid_up_to() are UTF-8");
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        let line = before.matches('\n').count() + 1;
+        let column = before[line_start..].chars().count() + 1;
+        ExpectbAppError::ScriptNotUtf8(name.to_string(), line, column)
+    })
 }
 
 /// Check the options and compile the script before creating the I/O
@@ -1280,6 +1343,54 @@ mod tests {
                 assert_eq!(name, "/nonexistent/expectb")
             }
             result => panic!("Unexpected result {:?}", result),
+        }
+    }
+
+    #[test]
+    fn test_script_text_utf8() {
+        let text = super::script_text("s", "é\nexit success;\n".into());
+        assert_eq!(text.unwrap(), "é\nexit success;\n");
+    }
+
+    #[test]
+    fn test_script_text_skips_utf8_bom() {
+        let text = super::script_text("s", b"\xef\xbb\xbfexit success;".into());
+        assert_eq!(text.unwrap(), "exit success;");
+
+        // Positions count from after the mark
+        match super::script_text("s", b"\xef\xbb\xbfa\xff".to_vec()) {
+            Err(ExpectbAppError::ScriptNotUtf8(_, 1, 2)) => {}
+            result => panic!("Unexpected result {:?}", result),
+        }
+    }
+
+    #[test]
+    fn test_script_text_not_utf8() {
+        // Column 1 of line 1, and a column counted in characters after a
+        // two-byte one
+        for (bytes, line, column) in [
+            (&b"\x80"[..], 1, 1),
+            (&b"a\n\xc3\xa9\xff"[..], 2, 2),
+            (&b"a\nb\n\xc3"[..], 3, 1),
+        ] {
+            match super::script_text("s", bytes.to_vec()) {
+                Err(ExpectbAppError::ScriptNotUtf8(name, l, c)) => {
+                    assert_eq!((name.as_str(), l, c), ("s", line, column))
+                }
+                result => panic!("Unexpected result {:?}", result),
+            }
+        }
+    }
+
+    #[test]
+    fn test_script_text_utf16() {
+        for bytes in [&b"\xff\xfea\0"[..], &b"\xfe\xff\0a"[..]] {
+            match super::script_text("s", bytes.to_vec()) {
+                Err(ExpectbAppError::ScriptIsUtf16(name)) => {
+                    assert_eq!(name, "s")
+                }
+                result => panic!("Unexpected result {:?}", result),
+            }
         }
     }
 

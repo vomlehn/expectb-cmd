@@ -755,6 +755,21 @@ commands use braces instead.
 Spaces, tabs and newlines separate tokens, and a
 .Ql #
 starts a comment that runs to the end of the line.
+.Pp
+A command file is UTF-8 text, whatever the system's encoding, so that a
+script means the same on every machine.
+A command file that isn't is refused, giving the line and column, in
+characters, of the first byte that isn't UTF-8; one that starts with a
+UTF-16 byte order mark is named as UTF-16.
+A UTF-8 byte order mark at the start is skipped, and lines and columns
+are counted from after it.
+.Xr iconv 1
+converts a file in another encoding, as in
+.Dl iconv -f UTF-16 -t UTF-8 old-script > new-script
+The values a script sends and expects are bytes, not text, and may be any
+bytes at all: hex bytes, described under
+.Sx Data ,
+write those that aren't text.
 .Ss Syntax
 In this summary, brackets mark something optional,
 .Ql *

@@ -6,7 +6,8 @@
 mod common;
 
 use common::expectb;
-use std::process::{Command, Output};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 
 /// Run expectb and collect what it printed and how it exited.
 ///
@@ -101,4 +102,64 @@ fn a_timeout_shows_other_bytes_in_hex() {
     let out =
         run(&["-t", "1", "-c", "expect 0x[80];", "pipe", "printf", "\\001"]);
     assert_says(&out, 1, &["waiting for 0x[80], received 0x[01]"]);
+}
+
+/// Run expectb with the script given on its standard input, as `-f -`,
+/// and collect what it printed and how it exited.
+///
+/// # Arguments
+///
+/// * `script` - The script's bytes, which need not be UTF-8
+///
+/// # Returns
+///
+/// The output and exit status.
+fn run_script_bytes(script: &[u8]) -> Output {
+    let mut child = Command::new(expectb())
+        .args(["-f", "-", "pipe", "cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(script).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_script_that_is_not_utf8_names_the_line_and_column() {
+    // The second line's "é" is a two-byte character, so the Latin-1 byte
+    // 0xe9 after it is in the third column in characters, the fourth in
+    // bytes
+    let out = run_script_bytes(b"exit success;\n\xc3\xa9x\xe9;\n");
+    assert_says(
+        &out,
+        1,
+        &["standard input, line 2, column 3", "must be UTF-8", "iconv"],
+    );
+}
+
+#[test]
+fn a_utf16_script_says_how_to_convert_it() {
+    for bom in [&b"\xff\xfe"[..], &b"\xfe\xff"[..]] {
+        let mut script = bom.to_vec();
+        script.extend_from_slice(b"e\0x\0");
+        let out = run_script_bytes(&script);
+        assert_says(
+            &out,
+            1,
+            &[
+                "standard input looks like UTF-16",
+                "must be UTF-8",
+                "iconv -f UTF-16 -t UTF-8",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_utf8_byte_order_mark_is_skipped() {
+    let out = run_script_bytes(b"\xef\xbb\xbfexit success;\n");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{}", err);
 }

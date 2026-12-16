@@ -471,37 +471,7 @@ fn demo_xtce() -> String {
 
 #[test]
 fn unsupported_container_is_an_error() {
-    // ZipBlock needs a custom algorithm's function, which expectb can't
-    // supply, so bytes can't be checked to be one: that is an error that
-    // says so, not a nomatch, whether given a name or expected
     let demo = demo_xtce();
-    let (ok, stderr) = run_on(
-        "xtce-unsupported",
-        &demo,
-        "$b = 0x[0a 58 c0 2a 00 05 12 12 34 34 56 56]; \
-         $p: /Demo/ZipBlock = $b; println $p;",
-        b"",
-    );
-    assert!(!ok, "{}", stderr);
-    assert!(
-        stderr.contains(
-            "can't be checked: the custom algorithm Shrink needs a function"
-        ),
-        "{}",
-        stderr
-    );
-    let (ok, stderr) = run_on(
-        "xtce-unsupported",
-        &demo,
-        "$p: /Demo/ZipBlock = expect within 1;",
-        b"",
-    );
-    assert!(!ok, "{}", stderr);
-    assert!(
-        stderr.contains("the custom algorithm Shrink needs a function"),
-        "{}",
-        stderr
-    );
     // SetWide's Key is a 136-bit integer, wider than a pattern's values
     // can be, so it is refused, not a crash
     let (ok, stderr) = run_on(
@@ -575,43 +545,65 @@ fn meta_command_both_ways() {
 }
 
 #[test]
-fn calibrated_arguments() {
-    // Reboot's Delay is in tenths of a second as sent: given its physical
-    // value, 30.0, it is sent as 300, and given 300 as sent, it is too
+fn arguments_as_sent() {
+    // Reboot's Delay is in tenths of a second, given as it is sent: 300
+    // for 30 seconds
     let demo = demo_xtce();
-    let dir = TestDir::new("xtce-calibrated");
+    let dir = TestDir::new("xtce-as-sent");
     let path = dir.file("in");
     std::fs::write(&path, b"").unwrap();
     let want = b"\x11\x2c\xc0\x06\x00\x0a\x02\x01\x2c\x01\x00\x05maint";
-    for delay in ["Delay = 30.0;", "Delay.raw = 300;"] {
-        let out = dir.file("out");
-        let script = format!(
-            "$c: /Demo/Reboot = {{ SeqCount = 6; PacketLength = 10; {} \
-             Force = true; \
-             Reason = \"maint\"; }}; send $c;",
-            delay
-        );
-        let output =
-            run(&["-x", &demo, "-c", &script, "file", &path, &out], b"");
-        assert!(
-            output.status.success(),
-            "{}: {}",
-            delay,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(std::fs::read(&out).unwrap(), want, "{}", delay);
-    }
-    // Received, it is read either way
+    let out = dir.file("out");
+    let script = "$c: /Demo/Reboot = { SeqCount = 6; PacketLength = 10; \
+                  Delay = 300; Force = true; Reason = \"maint\"; }; \
+                  send $c;";
+    let output = run(&["-x", &demo, "-c", script, "file", &path, &out], b"");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read(&out).unwrap(), want);
+    // Received, it is read as sent
     let (ok, stderr) = run_on(
-        "xtce-calibrated",
+        "xtce-as-sent",
         &demo,
         "config log_user = false; \
          $c: /Demo/Reboot = expect within 1; \
-         if $c.Delay != 30.0 { exit 1; } \
-         if $c.Delay.raw != 300 { exit 1; }",
+         if $c.Delay != 300 { exit 1; }",
         want,
     );
     assert!(ok, "{}", stderr);
+}
+
+#[test]
+fn active_parts_are_refused() {
+    // A document with a calibrator is refused before the script runs,
+    // saying where the calibrator is and that expectb doesn't support it
+    let dir = TestDir::new("xtce-active");
+    let xtce = dir.file("active.xtce");
+    std::fs::write(
+        &xtce,
+        "<SpaceSystem xmlns=\"http://www.omg.org/spec/XTCE/20250214\" \
+         name=\"SC\">\n<TelemetryMetaData><ParameterTypeSet>\n\
+         <FloatParameterType name=\"T\"><IntegerDataEncoding>\
+         <DefaultCalibrator><PolynomialCalibrator>\
+         <Term coefficient=\"2\" exponent=\"1\"/></PolynomialCalibrator>\
+         </DefaultCalibrator></IntegerDataEncoding></FloatParameterType>\
+         </ParameterTypeSet></TelemetryMetaData>\n</SpaceSystem>\n",
+    )
+    .unwrap();
+    let output = run(&["-x", &xtce, "-c", "exit success;", "pipe", "cat"], b"");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr);
+    assert!(
+        stderr.contains(
+            "XTCE: document 1: 3:51: <DefaultCalibrator> is a calibrator, \
+             which expectb doesn't support"
+        ),
+        "{}",
+        stderr
+    );
 }
 
 #[test]

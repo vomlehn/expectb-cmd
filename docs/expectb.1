@@ -2339,6 +2339,27 @@ as in
 .Li ${/ICMP/SequenceNumber} ,
 as in
 .Dl expectb -x icmp.xtce ping.expectb fd 3
+.Pp
+expectb uses only how the document lays packets out, and every value is
+the value as sent.
+A document with an active part, one that calibrates, monitors or acts on
+values, is refused when it is read, naming the element and its line and
+column: a calibrator
+.Pq Li DefaultCalibrator , ContextCalibratorList ,
+an alarm
+.Pq Li DefaultAlarm , ContextAlarmList , ParametersToSuspendAlarmsOnSet ,
+an algorithm
+.Po an
+.Li AlgorithmSet ,
+or a
+.Li CustomAlgorithm , MathAlgorithm , InputAlgorithm ,
+.Li InputOutputAlgorithm , InputOutputTriggerAlgorithm ,
+.Li FromBinaryTransformAlgorithm
+or
+.Li ToBinaryTransformAlgorithm
+.Pc ,
+or a command verifier
+.Pq Li VerifierSet .
 .Bl -tag -width Ds
 .It Li ${ Ns Ar parameter Ns Li } No = Ar value ;
 sets the parameter's current value, given its type, as a typed
@@ -2433,8 +2454,6 @@ so that
 .Li $x as /SC/T / 2
 divides what it converts.
 An aggregate type isn't a value a name can hold.
-A calibrated type converts to its physical value, as a calibrated
-parameter is held.
 .It Li ${ Ns Ar container Ns Li }
 in a pattern matches the bytes of the container: the bits the XTCE
 fixes, such as those of the values its restriction criteria give, or
@@ -2469,8 +2488,6 @@ saying why.
 That is so of one:
 .Bl -bullet -compact
 .It
-that needs a custom algorithm's function, which expectb can't supply;
-.It
 whose size varies with no prefix from which the XTCE can measure the
 rest, as one with an array that has no largest size;
 .It
@@ -2486,10 +2503,6 @@ A container whose size varies can still be
 the type of a name given its bytes another way, as
 .Li $p: /SC/Tlm/C = $bytes; ,
 which checks that they are one.
-One that needs a custom algorithm can't be checked at all: giving a name
-of its type bytes is an error, not
-.Cm nomatch ,
-as bytes that can't be checked are neither the container nor not it.
 .Pp
 Captured, as in
 .Li try($p) ${ Ns Ar container Ns Li } ,
@@ -2627,45 +2640,6 @@ member, as
 .Li { Pair[0] = { PairA = 1; PairB = 2; }; Pair[1].PairA = 4; ... } ;
 copies are given from the first, each with every member, and the count
 of them is worked out, or, if given, must agree.
-.Pp
-A calibrated parameter, one whose XTCE type has a calibrator, is held as
-its physical value, the one its calibrator makes of what is sent: a
-float, as an
-.Cm f64
-in the encoding's byte order, or an integer of the type's own size.
-Its value as sent, before the calibrator, is named by
-.Li .raw
-after it, as
-.Li ${/SC/Tlm/Delay.raw} ,
-.Li $v.Delay.raw
-and, among a container's fields,
-.Li { Delay.raw = 300; } ,
-and is of the encoding's type, as
-.Cm u16be .
-A scalar has no members, so this
-.Li raw
-can't be the name of one.
-A physical value given is sent as its calibrator's inverse makes
-it, which tcs-xtce works out for a polynomial of degree 1 and a spline
-that only rises or only falls; for any other calibrator, giving a
-physical value is an error when the container is packed, and its value
-as sent must be given instead.
-A name of a calibrated type, as
-.Li $d: /SC/DelayType = 1.5; ,
-holds a physical value, and a constant whose calibrator has no inverse
-is a syntax error.
-Sent, such a name, or a calibrated field, as
-.Li send $c.Delay; ,
-is sent as it is encoded, through its calibrator's inverse, as its
-container would send it, alone or joined to other bytes; with no
-inverse, sending it is an error.
-A value made calibrated by
-.Ic as
-alone, as
-.Li 1.5 as /SC/DelayType ,
-is a number, and is sent as its built-in type.
-As a pattern, a calibrated field's bits are any value, as an
-integer's are.
 .Pp
 The value a
 .Ic try

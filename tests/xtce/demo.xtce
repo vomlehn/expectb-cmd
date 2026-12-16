@@ -2,10 +2,11 @@
 <!-- The part of tcs-xtce's demonstration mission that expectb's tests
      use, so that they don't change as that mission grows: the
      containers and meta-commands the tests name (Fill, Pairs, Plan,
-     Reboot, Arm, SetLimits, SetManyLimits, SetMode, SetWide, ZipBlock)
-     and everything they refer to, cut from tcs-xtce's
-     tests/mission/demo.xtce as it was at tcs-xtce e358f3d. A test that
-     names another item of that mission adds it here, from there. -->
+     Reboot, Arm, SetLimits, SetManyLimits, SetMode, SetWide) and
+     everything they refer to, cut from tcs-xtce's tests/mission/demo.xtce
+     as it was at tcs-xtce e358f3d, without its calibrators and
+     algorithms, which expectb refuses. A test that names another item of
+     that mission adds it here, from there. -->
 <SpaceSystem xmlns="http://www.omg.org/spec/XTCE/20250214" name="Demo">
   <TelemetryMetaData>
     <ParameterTypeSet>
@@ -108,8 +109,6 @@
       <Parameter name="Mode" parameterTypeRef="ModeType"/>
       <Parameter name="Offset" parameterTypeRef="S12SignMagnitude"/>
       <Parameter name="Data" parameterTypeRef="Blob4Type"/>
-      <Parameter name="ZipA" parameterTypeRef="U16"/>
-      <Parameter name="ZipB" parameterTypeRef="U8"/>
     </ParameterSet>
     <ContainerSet>
       <SequenceContainer name="CCSDSPacket" abstract="true">
@@ -122,26 +121,6 @@
           <ParameterRefEntry parameterRef="SeqCount"/>
           <ParameterRefEntry parameterRef="PacketLength"/>
         </EntryList>
-      </SequenceContainer>
-      <!-- TailFlag ends 4 bits before TailData starts, and TailSum ends a
-           byte before the end of the packet, whose size varies. -->
-      <!-- Its own entries are transformed: every byte is doubled on the
-           wire, which the application's Shrink undoes when decoding and
-           its Expand does when encoding. -->
-      <SequenceContainer name="ZipBlock">
-        <BinaryEncoding>
-          <FromBinaryTransformAlgorithm name="Shrink"/>
-          <ToBinaryTransformAlgorithm name="Expand"/>
-        </BinaryEncoding>
-        <EntryList>
-          <ParameterRefEntry parameterRef="ZipA"/>
-          <ParameterRefEntry parameterRef="ZipB"/>
-        </EntryList>
-        <BaseContainer containerRef="CCSDSPacket">
-          <RestrictionCriteria>
-            <Comparison parameterRef="APID" value="600"/>
-          </RestrictionCriteria>
-        </BaseContainer>
       </SequenceContainer>
     </ContainerSet>
   </TelemetryMetaData>
@@ -171,15 +150,8 @@
       <IntegerArgumentType name="OpcodeType" signed="false">
         <IntegerDataEncoding sizeInBits="8"/>
       </IntegerArgumentType>
-      <IntegerArgumentType name="LevelType" sizeInBits="16">
-        <IntegerDataEncoding sizeInBits="8">
-          <DefaultCalibrator>
-            <PolynomialCalibrator>
-              <Term coefficient="10" exponent="0"/>
-              <Term coefficient="2" exponent="1"/>
-            </PolynomialCalibrator>
-          </DefaultCalibrator>
-        </IntegerDataEncoding>
+      <IntegerArgumentType name="LevelType" signed="false">
+        <IntegerDataEncoding sizeInBits="8"/>
       </IntegerArgumentType>
       <BinaryArgumentType name="SettingType">
         <BinaryDataEncoding>
@@ -236,15 +208,10 @@
           <Enumeration value="2" label="Science"/>
         </EnumerationList>
       </EnumeratedArgumentType>
-      <FloatArgumentType name="DelayType">
-        <IntegerDataEncoding sizeInBits="16">
-          <DefaultCalibrator>
-            <PolynomialCalibrator>
-              <Term coefficient="0.1" exponent="1"/>
-            </PolynomialCalibrator>
-          </DefaultCalibrator>
-        </IntegerDataEncoding>
-      </FloatArgumentType>
+      <!-- A delay in tenths of a second. -->
+      <IntegerArgumentType name="DelayType" signed="false">
+        <IntegerDataEncoding sizeInBits="16"/>
+      </IntegerArgumentType>
       <BooleanArgumentType name="ForceType" zeroStringValue="no"
           oneStringValue="yes">
         <IntegerDataEncoding sizeInBits="8"/>

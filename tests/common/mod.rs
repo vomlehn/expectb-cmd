@@ -48,6 +48,7 @@ pub fn expectb() -> &'static str {
     env!("CARGO_BIN_EXE_expectb")
 }
 
+pub use libexpectb::exit_watch::ExitWatch;
 pub use libexpectb::test_util::TestDir;
 
 /// Give the path of the responder's log, in a test's directory.
@@ -211,19 +212,14 @@ impl Terminal {
     pub fn finish(&mut self) -> i32 {
         let deadline = Instant::now() + WAIT;
         while self.read(deadline) {}
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status.code().unwrap_or(-1);
-            }
-            if Instant::now() >= deadline {
-                let _ = self.child.kill();
-                panic!(
-                    "the command didn't exit; the terminal showed:\n{}",
-                    self.transcript()
-                );
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        if !ExitWatch::new(&self.child).unwrap().wait(deadline).unwrap() {
+            let _ = self.child.kill();
+            panic!(
+                "the command didn't exit; the terminal showed:\n{}",
+                self.transcript()
+            );
         }
+        self.child.wait().unwrap().code().unwrap_or(-1)
     }
 
     /// Give what the terminal has shown, for a failure's message.

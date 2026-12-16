@@ -19,6 +19,7 @@
 //! killed; until then the terminal stays open, so that program can still
 //! read what it was sent last.
 
+use libexpectb::exit_watch::ExitWatch;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{exit, Child, Command, ExitStatus};
@@ -142,20 +143,21 @@ fn run_command(command: &[String], other: RawFd) -> Result<ExitStatus, String> {
     child.status().map_err(|e| format!("{}: {}", command[0], e))
 }
 
-/// Wait a while for the program to exit, then kill it if it hasn't.
+/// Wait a while for the program to exit, asleep on its pidfd, then kill
+/// it if it hasn't; without a pidfd, as before Linux 5.3, it is killed at
+/// once.
 ///
 /// # Arguments
 ///
 /// * `child` - The program
 fn stop_program(child: &mut Child) {
     let deadline = Instant::now() + GRACE;
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-        }
+    let exited = ExitWatch::new(child)
+        .and_then(|watch| watch.wait(deadline))
+        .unwrap_or(false);
+    if !exited {
+        let _ = child.kill();
     }
-    let _ = child.kill();
     let _ = child.wait();
 }
 

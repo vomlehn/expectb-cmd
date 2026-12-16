@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{expectb, TestDir, WAIT};
+use common::{expectb, ExitWatch, TestDir, WAIT};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -29,7 +29,8 @@ fn file(name: &str) -> String {
 }
 
 /// Run expectb, giving it what standard input reads, and wait for it to
-/// end, killing it if it takes longer than WAIT.
+/// end, killing it if it takes longer than WAIT. Its output is read as it
+/// comes, so a full pipe can't keep it from ending.
 ///
 /// # Arguments
 ///
@@ -51,15 +52,13 @@ fn run(args: &[&str], stdin: &[u8]) -> Output {
     let mut pipe = child.stdin.take().unwrap();
     pipe.write_all(stdin).unwrap();
     drop(pipe);
-    let deadline = Instant::now() + WAIT;
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            panic!("expectb {:?} didn't end within {:?}", args, WAIT);
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let watch = ExitWatch::new(&child).unwrap();
+    let output = std::thread::spawn(move || child.wait_with_output());
+    if !watch.wait(Instant::now() + WAIT).unwrap() {
+        watch.kill().unwrap();
+        panic!("expectb {:?} didn't end within {:?}", args, WAIT);
     }
-    child.wait_with_output().unwrap()
+    output.join().unwrap().unwrap()
 }
 
 /// What count.expectb sends: /SC/Count, 42, as a 16-bit unsigned integer,

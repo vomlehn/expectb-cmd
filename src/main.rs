@@ -528,6 +528,7 @@ fn read_xtce(
     };
     let files: Vec<&str> = files.collect();
     let mut texts = Vec::with_capacity(files.len());
+    let mut names = Vec::with_capacity(files.len());
     for file in &files {
         let text = match *file {
             "-" => {
@@ -545,11 +546,17 @@ fn read_xtce(
                 ExpectbAppError::CantReadXtce(name.to_string(), e)
             })?,
         );
+        names.push(name);
     }
-    let texts: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
-    libexpectb::xtce::XtceDoc::read_all(&texts)
+    // Each document is named in messages as it was given
+    let docs: Vec<(&str, &[u8])> = names
+        .iter()
+        .copied()
+        .zip(texts.iter().map(Vec::as_slice))
+        .collect();
+    libexpectb::xtce::XtceDoc::read_all(&docs)
         .map(Some)
-        .map_err(ExpectbAppError::BadXtce)
+        .map_err(|e| ExpectbAppError::BadXtce(e.message))
 }
 
 /// Parse the --recursion value.
@@ -987,10 +994,10 @@ fn compile_script(
 /// The error.
 fn app_error(e: CompileError) -> ExpectbAppError {
     match e {
-        CompileError::Parse(e) => ExpectbAppError::ParseError(e),
+        CompileError::Parse(e, _) => ExpectbAppError::ParseError(e),
         CompileError::Parser(e) => ExpectbAppError::ParserError(e),
-        CompileError::MatchMemory(e) => ExpectbAppError::MatchMemory(e),
-        CompileError::Resolve(e) => ExpectbAppError::ParseError(e),
+        CompileError::MatchMemory(e, _) => ExpectbAppError::MatchMemory(e),
+        CompileError::Resolve(e, _) => ExpectbAppError::ParseError(e),
         e @ CompileError::BadVariable(_) => {
             ExpectbAppError::ParseError(e.to_string())
         }
@@ -1690,7 +1697,10 @@ mod tests {
     fn test_end_anchor_fails_when_more_follows() {
         let r = run("expect ^ \"ab\" $;", vec![Some(b"abc")]);
         assert!(
-            matches!(r.result, Err(ExpectbExecutorError::ExpectMismatch(..))),
+            matches!(
+                r.result.as_ref().map_err(|e| e.kind()),
+                Err(ExpectbExecutorError::ExpectMismatch(..))
+            ),
             "{:?}",
             r.result
         );
@@ -2784,7 +2794,7 @@ mod tests {
         let r = run("expect max 2 .*? \"z\";", vec![Some(b"abcz")]);
         assert!(
             matches!(
-                r.result,
+                r.result.as_ref().map_err(|e| e.kind()),
                 Err(ExpectbExecutorError::ExpectOverrun(_, 2, _))
             ),
             "{:?}",
@@ -3125,11 +3135,14 @@ mod tests {
         // Only a pattern anchored with ^ can fail before the input ends,
         // as in expect(1); one searched for waits for more
         let r = run("expect ^ 0x[48 69]; send 0x[aa];", vec![Some(b"Hx")]);
-        match r.result {
+        // The error says the line of the expect that failed
+        let line = r.result.as_ref().err().and_then(|e| e.line());
+        assert_eq!(line, Some(1), "{:?}", r.result);
+        match r.result.as_ref().map_err(|e| e.kind()) {
             Err(ExpectbExecutorError::ExpectMismatch(expected, received)) => {
                 // Bytes that can be are shown as a text string, for a person
                 assert_eq!(expected, "^ \"Hi\"");
-                assert_eq!(received, b"Hx".to_vec());
+                assert_eq!(received, &b"Hx".to_vec());
             }
             other => panic!("expected a mismatch, got {:?}", other),
         }
@@ -3139,10 +3152,10 @@ mod tests {
     #[test]
     fn test_execute_expect_timeout() {
         let r = run("expect 0x[48 69];", vec![Some(b"H"), None]);
-        match r.result {
+        match r.result.as_ref().map_err(|e| e.kind()) {
             Err(ExpectbExecutorError::ExpectTimeout(expected, received)) => {
                 assert_eq!(expected, "\"Hi\"");
-                assert_eq!(received, b"H".to_vec());
+                assert_eq!(received, &b"H".to_vec());
             }
             other => panic!("expected a timeout, got {:?}", other),
         }
@@ -3156,7 +3169,10 @@ mod tests {
             vec![Some(&[1]), Some(&[2]), Some(&[3]), Some(&[4])],
         );
         assert!(
-            matches!(r.result, Err(ExpectbExecutorError::ExpectTimeout(_, _))),
+            matches!(
+                r.result.as_ref().map_err(|e| e.kind()),
+                Err(ExpectbExecutorError::ExpectTimeout(_, _))
+            ),
             "{:?}",
             r.result
         );

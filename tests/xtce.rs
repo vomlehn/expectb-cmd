@@ -52,10 +52,10 @@ fn run(args: &[&str], stdin: &[u8]) -> Output {
     let mut pipe = child.stdin.take().unwrap();
     pipe.write_all(stdin).unwrap();
     drop(pipe);
-    let watch = ExitWatch::new(&child);
+    let watch = ExitWatch::new(&child).unwrap();
     let output = std::thread::spawn(move || child.wait_with_output());
-    if !watch.wait(Instant::now() + WAIT) {
-        watch.kill();
+    if !watch.wait(Instant::now() + WAIT).unwrap() {
+        watch.kill().unwrap();
         panic!("expectb {:?} didn't end within {:?}", args, WAIT);
     }
     output.join().unwrap().unwrap()

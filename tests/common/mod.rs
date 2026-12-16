@@ -7,7 +7,6 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::process::Child;
@@ -49,6 +48,7 @@ pub fn expectb() -> &'static str {
     env!("CARGO_BIN_EXE_expectb")
 }
 
+pub use libexpectb::exit_watch::ExitWatch;
 pub use libexpectb::test_util::TestDir;
 
 /// Give the path of the responder's log, in a test's directory.
@@ -75,88 +75,6 @@ pub fn responder_log(dir: &TestDir) -> String {
 /// The log, or nothing if there is none.
 pub fn logged(dir: &TestDir) -> String {
     fs::read_to_string(responder_log(dir)).unwrap_or_default()
-}
-
-/// A way to wait for a process to exit, with a deadline, and to kill it,
-/// without polling: a Linux pidfd, which poll() finds readable once the
-/// process has exited, and which names that process alone, so a signal
-/// sent through it can't reach another that has taken its process id.
-pub struct ExitWatch {
-    /// The pidfd
-    fd: OwnedFd,
-}
-
-impl ExitWatch {
-    /// Watch a process that hasn't been waited for yet.
-    ///
-    /// # Arguments
-    ///
-    /// * `child` - The process
-    ///
-    /// # Returns
-    ///
-    /// The watch.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the kernel can't give a pidfd, as before Linux 5.3.
-    pub fn new(child: &Child) -> ExitWatch {
-        // SAFETY: pidfd_open takes a process id and flags, and gives a new
-        // file descriptor, which nothing else owns, or -1
-        let fd = unsafe {
-            libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0)
-        };
-        assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
-        // SAFETY: fd is a file descriptor just opened, owned by nothing else
-        ExitWatch {
-            fd: unsafe { OwnedFd::from_raw_fd(fd as i32) },
-        }
-    }
-
-    /// Wait, sleeping in poll(), until the process exits or the deadline
-    /// passes. The process isn't reaped: Child::wait does that after.
-    ///
-    /// # Arguments
-    ///
-    /// * `deadline` - When to give up
-    ///
-    /// # Returns
-    ///
-    /// True if it has exited, false if the deadline passed first.
-    pub fn wait(&self, deadline: Instant) -> bool {
-        use nix::errno::Errno;
-        use nix::poll::{poll, PollFd, PollFlags};
-        loop {
-            // Rounded up, so as not to give up before the deadline
-            let left = deadline.saturating_duration_since(Instant::now());
-            let ms = left.as_nanos().div_ceil(1_000_000);
-            let ms = ms.min(i32::MAX as u128) as i32;
-            let raw = self.fd.as_fd().as_raw_fd();
-            let mut fds = [PollFd::new(raw, PollFlags::POLLIN)];
-            match poll(&mut fds, ms) {
-                Ok(0) => return false,
-                Ok(_) => return true,
-                // A signal cut the sleep short: sleep for what is left
-                Err(Errno::EINTR) => continue,
-                Err(e) => panic!("poll on a pidfd: {}", e),
-            }
-        }
-    }
-
-    /// Kill the process with SIGKILL, through the pidfd.
-    pub fn kill(&self) {
-        // SAFETY: pidfd_send_signal takes the pidfd, a signal, a NULL
-        // siginfo and flags; it reads nothing else
-        unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.fd.as_raw_fd(),
-                libc::SIGKILL,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            );
-        }
-    }
 }
 
 /// A command running at a terminal of its own, as a person would run it,
@@ -294,7 +212,7 @@ impl Terminal {
     pub fn finish(&mut self) -> i32 {
         let deadline = Instant::now() + WAIT;
         while self.read(deadline) {}
-        if !ExitWatch::new(&self.child).wait(deadline) {
+        if !ExitWatch::new(&self.child).unwrap().wait(deadline).unwrap() {
             let _ = self.child.kill();
             panic!(
                 "the command didn't exit; the terminal showed:\n{}",

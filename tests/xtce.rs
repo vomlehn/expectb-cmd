@@ -595,14 +595,13 @@ fn active_parts_are_refused() {
     let output = run(&["-x", &xtce, "-c", "exit success;", "pipe", "cat"], b"");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{}", stderr);
-    assert!(
-        stderr.contains(
-            "XTCE: document 1: 3:51: <DefaultCalibrator> is a calibrator, \
-             which expectb doesn't support"
-        ),
-        "{}",
-        stderr
+    // The document is called by the name it was given with
+    let refusal = format!(
+        "XTCE: {}: 3:51: <DefaultCalibrator> is a calibrator, which \
+         expectb doesn't support",
+        xtce
     );
+    assert!(stderr.contains(&refusal), "{}", stderr);
 }
 
 #[test]

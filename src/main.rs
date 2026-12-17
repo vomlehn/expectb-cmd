@@ -104,6 +104,17 @@ pub enum ExpectbAppError {
     #[error("Invalid --var value \"{0}\", must be name=value")]
     InvalidVar(String),
 
+    // A --resolve-open or --match-implementation value tcs-xtce refuses,
+    // with tcs-xtce's message, which names the option
+    #[error("Invalid {0}")]
+    InvalidXtceReading(String),
+
+    #[error(
+        "{0} was given with no XTCE document: it says how to read one, so \
+         give the document with -x, or leave {0} out"
+    )]
+    XtceReadingWithoutXtce(&'static str),
+
     #[error(
         "Invalid --mem-alloc value \"{0}\", must be \"any\" or \
          \"parsing-only\""
@@ -180,6 +191,8 @@ impl ExpectbAppError {
                 | ExpectbAppError::InvalidExpectTtyMax(_)
                 | ExpectbAppError::InvalidMatchMax(_)
                 | ExpectbAppError::InvalidVar(_)
+                | ExpectbAppError::InvalidXtceReading(_)
+                | ExpectbAppError::XtceReadingWithoutXtce(_)
                 | ExpectbAppError::InvalidMemAlloc(_)
                 | ExpectbAppError::InvalidRecursion(_)
                 | ExpectbAppError::InvalidStackCheck(_)
@@ -422,7 +435,7 @@ fn parse_and_execute(
         max_match_memory,
         recursion: parse_recursion(app.value_of("RECURSION"))?,
     };
-    let doc = read_xtce(app)?;
+    let doc = read_xtce(app, &parse_xtce_reading(app)?)?;
     let script = Script::compile(
         input,
         &options,
@@ -506,12 +519,50 @@ fn check_xtce_stdin(
     }
 }
 
+/// Parse --resolve-open and --match-implementation, which say how to read
+/// what XTCE leaves open in the documents -x gives, before any is read.
+///
+/// # Arguments
+///
+/// * `app` - The parsed command line
+///
+/// # Returns
+///
+/// The options, the defaults if neither is given.
+///
+/// # Errors
+///
+/// Returns `InvalidXtceReading` for a value tcs-xtce refuses, and
+/// `XtceReadingWithoutXtce` if either is given with no -x.
+fn parse_xtce_reading(
+    app: &ArgMatches,
+) -> Result<libexpectb::xtce::XtceReadOptions, ExpectbAppError> {
+    let values = |name| -> Vec<&str> {
+        app.values_of(name).map_or_else(Vec::new, |v| v.collect())
+    };
+    let resolve_open = values("RESOLVEOPEN");
+    let match_implementation = values("MATCHIMPLEMENTATION");
+    if !app.is_present("XTCE") {
+        for (given, option) in [
+            (&resolve_open, "--resolve-open"),
+            (&match_implementation, "--match-implementation"),
+        ] {
+            if !given.is_empty() {
+                return Err(ExpectbAppError::XtceReadingWithoutXtce(option));
+            }
+        }
+    }
+    libexpectb::xtce::XtceReadOptions::new(&resolve_open, &match_implementation)
+        .map_err(ExpectbAppError::InvalidXtceReading)
+}
+
 /// Read the XTCE documents -x and --xtce give, resolved together, as one
 /// mission split across them; "-" reads one from standard input.
 ///
 /// # Arguments
 ///
-/// * `app` - The parsed command line
+/// * `app`     - The parsed command line
+/// * `reading` - How to read what XTCE leaves open
 ///
 /// # Returns
 ///
@@ -522,6 +573,7 @@ fn check_xtce_stdin(
 /// Returns an error if a document can't be read or resolved.
 fn read_xtce(
     app: &ArgMatches,
+    reading: &libexpectb::xtce::XtceReadOptions,
 ) -> Result<Option<libexpectb::xtce::XtceDoc>, ExpectbAppError> {
     let Some(files) = app.values_of("XTCE") else {
         return Ok(None);
@@ -554,7 +606,7 @@ fn read_xtce(
         .copied()
         .zip(texts.iter().map(Vec::as_slice))
         .collect();
-    libexpectb::xtce::XtceDoc::read_all(&docs)
+    libexpectb::xtce::XtceDoc::read_all_with(&docs, reading)
         .map(Some)
         .map_err(|e| ExpectbAppError::BadXtce(e.message))
 }
@@ -725,6 +777,24 @@ fn parse_cmdline(args: &[&str]) -> ArgMatches {
              .number_of_values(1)
              .short('x')
              .long("xtce"))
+        .arg(Arg::with_name("RESOLVEOPEN")
+             .help("Read a point XTCE leaves open as tcs-xtce's issue:reading \
+                 says, for the -x documents; comma-separated, \
+                 all:tcsxtce-0 for tcs-xtce 0's readings (repeatable)")
+             .value_name("issue:reading,...")
+             .takes_value(true)
+             .multiple_occurrences(true)
+             .number_of_values(1)
+             .long("resolve-open"))
+        .arg(Arg::with_name("MATCHIMPLEMENTATION")
+             .help("Read the -x documents as another implementation does, \
+                 for each departure:implementation given; comma-separated \
+                 (repeatable)")
+             .value_name("departure:implementation,...")
+             .takes_value(true)
+             .multiple_occurrences(true)
+             .number_of_values(1)
+             .long("match-implementation"))
         .arg(Arg::with_name("VAR")
              .help("Start the script with the variable $name set to value \
                  (repeatable)")

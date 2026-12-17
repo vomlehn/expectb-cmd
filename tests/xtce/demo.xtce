@@ -267,7 +267,7 @@
         </ValidRangeSet>
       </IntegerArgumentType>
       <IntegerArgumentType name="WideKeyType" signed="false">
-        <IntegerDataEncoding sizeInBits="136"
+        <IntegerDataEncoding sizeInBits="128"
             byteOrder="leastSignificantByteFirst"/>
       </IntegerArgumentType>
     </ArgumentTypeSet>

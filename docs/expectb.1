@@ -12,10 +12,12 @@
 .Op Fl Fl expect-tty-max Ns = Ns Ar size
 .Op Fl Fl interact
 .Op Fl m Ar max-buffer
+.Op Fl Fl match-implementation Ns = Ns Ar departure : Ns Ar implementation , Ns No ... ...
 .Op Fl Fl match-max Ns = Ns Ar size
 .Op Fl Fl max-match-memory Ns = Ns Ar size
 .Op Fl Fl mem-alloc Ns = Ns Ar when
 .Op Fl Fl recursion Ns = Ns Ar what
+.Op Fl Fl resolve-open Ns = Ns Ar issue : Ns Ar reading , Ns No ... ...
 .Op Fl Fl stack-check Ns = Ns Ar bool
 .Op Fl r Ar max-retries
 .Op Fl t Ar timeout
@@ -225,6 +227,19 @@ The default depends on the I/O object: 4096 for a stream socket, and
 A datagram longer than this is cut short, and
 .Nm
 prints a warning giving the size needed to receive it whole.
+.It Fl Fl match-implementation Ns = Ns Ar departure : Ns Ar implementation , Ns No ...
+Read the XTCE documents
+.Fl x
+gives as another implementation of XTCE does, where it departs from
+what XTCE says, for each
+.Ar departure : Ns Ar implementation
+in the comma-separated list, as tcs-xtce's own option of this name
+does; it may be given more than once.
+The departures and implementations are tcs-xtce's, and a name it
+doesn't know is a usage error that lists those it does.
+Without
+.Fl x
+it is a usage error.
 .It Fl Fl match-max Ns = Ns Ar size
 The most an
 .Ic expect
@@ -389,6 +404,24 @@ The memory a recursive script needs can't be known before it runs, so
 it doesn't run under
 .Fl Fl mem-alloc Ns = Ns Cm parsing-only ,
 whatever this says.
+.It Fl Fl resolve-open Ns = Ns Ar issue : Ns Ar reading , Ns No ...
+Read each point XTCE leaves open, being undefined, incomplete, ambiguous
+or contradictory there, as
+.Ar issue : Ns Ar reading
+says, for the XTCE documents
+.Fl x
+gives, as tcs-xtce's own option of this name does; the list is
+comma-separated, and the option may be given more than once, a later
+reading of an issue winning.
+By default a point a document relies on is refused when the document is
+read, and the message names the issue, its readings, and the reading
+tcs-xtce 0 took;
+.Li all:tcsxtce-0
+takes tcs-xtce 0's reading of every issue.
+An issue or reading tcs-xtce doesn't know is a usage error that lists
+those it does, and without
+.Fl x
+the option is a usage error too.
 .It Fl r Ar max-retries , Fl Fl max-retries Ns = Ns Ar max-retries
 Maximum number of reads a single
 .Ic expect
@@ -456,6 +489,7 @@ in
 .Li ${ Ns No ... Ns Li } ;
 see
 .Sx XTCE .
+It may be UTF-8 or UTF-16, as XML 1.0 has every reader take.
 It may be given more than once, for a mission split across documents,
 which are resolved together, in the order given.
 .Ar xtce-file

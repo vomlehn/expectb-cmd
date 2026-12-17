@@ -28,9 +28,26 @@ fn file(name: &str) -> String {
         .into_owned()
 }
 
+/// The readings of what XTCE leaves open that the test documents need,
+/// each tcs-xtce 0's, named one by one so that a point a document newly
+/// relies on is seen: an argument's calibrator, which there is none of,
+/// is read as a parameter's is; an argument given no value is sent as
+/// zero; a value an included container assigns is checked; a repeat
+/// count counts every copy; a size tag counts bytes and is counted in the
+/// size; a boolean's encoding may hold either value; unused bits and
+/// fixed values aren't checked; and an enumeration's value no label lists
+/// or a value outside a ValidRange is an error when it is met.
+const TEST_READINGS: &str = "argument-calibrated:as-parameter,\
+     argument-no-value:zero,boolean-values:either,\
+     fixed-value-check:ignore,included-assignment:checked,\
+     repeat-count:count-all,size-tag-unit:bytes,\
+     string-size-includes:counted-in,unlisted-enum:runtime-error,\
+     unused-bits:unchecked,valid-range:runtime-error";
+
 /// Run expectb, giving it what standard input reads, and wait for it to
 /// end, killing it if it takes longer than WAIT. Its output is read as it
-/// comes, so a full pipe can't keep it from ending.
+/// comes, so a full pipe can't keep it from ending. A run given an XTCE
+/// document reads it with TEST_READINGS.
 ///
 /// # Arguments
 ///
@@ -41,6 +58,25 @@ fn file(name: &str) -> String {
 ///
 /// How it ended, and what it wrote on standard output and error.
 fn run(args: &[&str], stdin: &[u8]) -> Output {
+    let xtce = args.iter().any(|a| *a == "-x" || a.starts_with("--xtce"));
+    let readings: &[&str] = match xtce {
+        true => &["--resolve-open", TEST_READINGS],
+        false => &[],
+    };
+    run_as_given(&[readings, args].concat(), stdin)
+}
+
+/// Run expectb as run() does, with only the arguments given.
+///
+/// # Arguments
+///
+/// * `args`  - expectb's arguments
+/// * `stdin` - What its standard input reads, before it ends
+///
+/// # Returns
+///
+/// How it ended, and what it wrote on standard output and error.
+fn run_as_given(args: &[&str], stdin: &[u8]) -> Output {
     let mut child = Command::new(expectb())
         .args(args)
         .stdin(Stdio::piped())
@@ -471,7 +507,7 @@ fn demo_xtce() -> String {
 #[test]
 fn unsupported_container_is_an_error() {
     let demo = demo_xtce();
-    // SetWide's Key is a 136-bit integer, wider than a pattern's values
+    // SetWide's Key is a 128-bit integer, wider than a pattern's values
     // can be, so it is refused, not a crash
     let (ok, stderr) = run_on(
         "xtce-unsupported",
@@ -481,7 +517,7 @@ fn unsupported_container_is_an_error() {
     );
     assert!(!ok, "{}", stderr);
     assert!(
-        stderr.contains("136-bit integer field isn't supported"),
+        stderr.contains("128-bit integer field isn't supported"),
         "{}",
         stderr
     );
@@ -602,6 +638,46 @@ fn active_parts_are_refused() {
         xtce
     );
     assert!(stderr.contains(&refusal), "{}", stderr);
+}
+
+#[test]
+fn xtce_errors_give_their_place() {
+    // tcs-xtce's own errors name the document as it was given, the second
+    // of two here, and say where in it the error is
+    let dir = TestDir::new("xtce-place");
+    let plain = dir.file("plain.xtce");
+    std::fs::write(
+        &plain,
+        "<SpaceSystem xmlns=\"http://www.omg.org/spec/XTCE/20250214\" \
+         name=\"A\"/>\n",
+    )
+    .unwrap();
+    let unknown = dir.file("unknown.xtce");
+    std::fs::write(
+        &unknown,
+        "<SpaceSystem xmlns=\"http://www.omg.org/spec/XTCE/20250214\" \
+         name=\"B\">\n<TelemetryMetaData><ParameterSet>\n  \
+         <Parameter name=\"P\" parameterTypeRef=\"Nope\"/>\
+         </ParameterSet></TelemetryMetaData>\n</SpaceSystem>\n",
+    )
+    .unwrap();
+    let output = run(
+        &[
+            "-x",
+            &plain,
+            "-x",
+            &unknown,
+            "-c",
+            "exit success;",
+            "pipe",
+            "cat",
+        ],
+        b"",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr);
+    let place = format!("{}: 3:3: unresolved parameter type", unknown);
+    assert!(stderr.contains(&place), "{}", stderr);
 }
 
 #[test]
@@ -830,5 +906,123 @@ fn conditional_entries_as_patterns() {
             bytes,
         );
         assert!(ok, "{}: {}", command, stderr);
+    }
+}
+
+#[test]
+fn open_points_are_refused_by_default() {
+    // Without a reading, a point XTCE leaves open that a document relies
+    // on is refused, saying which reading --resolve-open can give
+    let demo = demo_xtce();
+    let output =
+        run_as_given(&["-x", &demo, "-c", "exit success;", "pipe", "cat"], b"");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr);
+    assert!(
+        stderr.contains("--resolve-open fixed-value-check:reject"),
+        "{}",
+        stderr
+    );
+    // Given readings, it is read so: --resolve-open may be given more
+    // than once, a later reading of a point winning, and tcs-xtce 0's
+    // reading of every point can be asked for at once
+    for readings in [
+        &["--resolve-open", TEST_READINGS][..],
+        &[
+            "--resolve-open",
+            TEST_READINGS,
+            "--resolve-open",
+            "fixed-value-check:check",
+        ],
+        &["--resolve-open", "all:tcsxtce-0"],
+    ] {
+        let args = [
+            readings,
+            &["-x", &demo, "-c", "exit success;", "pipe", "cat"],
+        ]
+        .concat();
+        let output = run_as_given(&args, b"");
+        assert!(
+            output.status.success(),
+            "{:?}: {}",
+            readings,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn bad_readings_are_usage_errors() {
+    // A reading tcs-xtce doesn't know, or one given with no document, is
+    // a mistake in the command line
+    let demo = demo_xtce();
+    for (args, message) in [
+        (
+            vec!["--resolve-open", "no-such-issue:reject", "-x", &demo],
+            "Invalid --resolve-open: ",
+        ),
+        (
+            vec!["--match-implementation", "nonsense", "-x", &demo],
+            "Invalid --match-implementation: ",
+        ),
+        (
+            vec!["--resolve-open", "fixed-value-check:check"],
+            "--resolve-open was given with no XTCE document",
+        ),
+        (
+            vec!["--match-implementation", "partial-byte-order:spp"],
+            "--match-implementation was given with no XTCE document",
+        ),
+    ] {
+        let args =
+            [&args[..], &["-c", "exit success;", "pipe", "cat"]].concat();
+        let output = run_as_given(&args, b"");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{:?}: {}", args, stderr);
+        assert!(stderr.contains(message), "{:?}: {}", args, stderr);
+    }
+}
+
+#[test]
+fn utf16_documents_are_read() {
+    // A document in UTF-16, with a byte order mark either way, reads as
+    // its UTF-8 text does
+    let types = std::fs::read_to_string(file("types.xtce")).unwrap();
+    let types = types.replacen("encoding=\"UTF-8\"", "encoding=\"UTF-16\"", 1);
+    let dir = TestDir::new("xtce-utf16");
+    let params = file("params.xtce");
+    let script = file("count.expectb");
+    for big_endian in [false, true] {
+        let mut bytes: Vec<u8> = match big_endian {
+            true => vec![0xfe, 0xff],
+            false => vec![0xff, 0xfe],
+        };
+        for unit in types.encode_utf16() {
+            bytes.extend(match big_endian {
+                true => unit.to_be_bytes(),
+                false => unit.to_le_bytes(),
+            });
+        }
+        let utf16 = dir.file("types-utf16.xtce");
+        std::fs::write(&utf16, &bytes).unwrap();
+        let out = dir.file("out");
+        let args = [
+            "-x",
+            &utf16,
+            "-x",
+            &params,
+            "-f",
+            &script,
+            "file",
+            "/dev/null",
+            &out,
+        ];
+        let output = run(&args, b"");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), COUNT);
     }
 }

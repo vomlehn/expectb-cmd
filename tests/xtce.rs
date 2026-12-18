@@ -633,7 +633,7 @@ fn active_parts_are_refused() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr);
     // The document is called by the name it was given with
     let refusal = format!(
-        "XTCE: {}: 3:51: <DefaultCalibrator> is a calibrator, which \
+        "XTCE: {}: 3:51: <DefaultCalibrator> holds calibrators, which \
          expectb doesn't support",
         xtce
     );

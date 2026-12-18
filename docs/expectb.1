@@ -422,6 +422,13 @@ An issue or reading tcs-xtce doesn't know is a usage error that lists
 those it does, and without
 .Fl x
 the option is a usage error too.
+.Li boolean-value:string
+is a usage error as well: in expectb's scripts a boolean is
+.Li true
+or
+.Li false ,
+so a document with a boolean type needs
+.Li boolean-value:boolean .
 .It Fl r Ar max-retries , Fl Fl max-retries Ns = Ns Ar max-retries
 Maximum number of reads a single
 .Ic expect

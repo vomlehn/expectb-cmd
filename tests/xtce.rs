@@ -34,11 +34,12 @@ fn file(name: &str) -> String {
 /// is read as a parameter's is; an argument given no value is sent as
 /// zero; a value an included container assigns is checked; a repeat
 /// count counts every copy; a size tag counts bytes and is counted in the
-/// size; a boolean's encoding may hold either value; unused bits and
+/// size; a boolean's value is true or false, and its encoding may hold
+/// either value; unused bits and
 /// fixed values aren't checked; and an enumeration's value no label lists
 /// or a value outside a ValidRange is an error when it is met.
 const TEST_READINGS: &str = "argument-calibrated:as-parameter,\
-     argument-no-value:zero,boolean-values:either,\
+     argument-no-value:zero,boolean-value:boolean,boolean-values:either,\
      fixed-value-check:ignore,included-assignment:checked,\
      repeat-count:count-all,size-tag-unit:bytes,\
      string-size-includes:counted-in,unlisted-enum:runtime-error,\
@@ -964,6 +965,10 @@ fn bad_readings_are_usage_errors() {
         (
             vec!["--match-implementation", "nonsense", "-x", &demo],
             "Invalid --match-implementation: ",
+        ),
+        (
+            vec!["--resolve-open", "boolean-value:string", "-x", &demo],
+            "Invalid --resolve-open: boolean-value:string makes",
         ),
         (
             vec!["--resolve-open", "fixed-value-check:check"],
